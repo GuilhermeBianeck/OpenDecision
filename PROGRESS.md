@@ -1,6 +1,6 @@
 # OpenDecision progress
 
-Updated 18 September 2026 (report matrix on the expanded corpus).
+Updated 24 October 2026 (`0.2.0` release baseline; pre-`0.2.0` matrix retained below as historical evidence).
 
 ## Completed
 
@@ -38,7 +38,39 @@ Updated 18 September 2026 (report matrix on the expanded corpus).
   verification statements, negation pairs, embedded and authority-styled
   injections, twelve-option routing, six rubrics, and same-domain distractors.
 
-## Verified evidence
+## `0.2.0` summary (24 October 2026)
+
+Release `0.2.0` closed milestones `M1`–`M5` and promoted `lightning`
+(`netprojects/h2o-lightning-4b-mlx-q4`, rev `2bda86b6f1ec…`, `Apache-2.0`) to
+`auto` on Apple silicon (falling back to `qwen35` under memory pressure; `base`
+elsewhere). Verified `0.2.0` measurements on the 16 GB Apple-silicon reference
+machine:
+
+| Measure | `lightning` (`0.2.0`) | `qwen35` | `base` | Source |
+| --- | ---: | ---: | ---: | --- |
+| Public JevBench (`231` items) | **204 / 231** (`88.3 %`) | `139 / 231` (`60.2 %`) | — | [public-benchmark.md](docs/public-benchmark.md) |
+| Committed test acc (`n=1,158`) | **0.940** (`0.945` at `K=2`) | `0.799` | `0.675` | [lightning report](benchmarks/reports/lightning-mps-test-calibrated.md) |
+| Calibrated test ECE / NLL / Brier | **0.0085** / `0.1664` / `0.0913` | `0.084` (uncal) | `0.183` | same |
+| Warm `p50` latency (test split) | `107.4 ms` | `69.5 ms` | `13.9 ms` | same |
+| Negation `\|p(X)+p(not X)-1\|` | **0.007** (`1.000` both-sides) | `0.361` | `0.104` | [consistency.md](docs/consistency.md) |
+| Order-flip rate | `5.7 %` (`0.6 %` at `K=2`) | `20.2 %` | `0.0 %` | same |
+| Appended-opinion flip rate | **2.6 %** | `69.6 %` | `78.4 %` | same |
+| Long context (`2k / 8k / 16k`) | `0.667 / 0.625 / 0.625` (`1.4–13.0 s`) | `0.708 / 0.667 / 0.542@32k` | — | [long-context.md](docs/long-context.md) |
+
+Uncalibrated `lightning` test ECE was `0.1070` (NLL `0.2591`, Brier `0.1154`);
+its shipped profile lives in `src/opendecision/profiles/lightning.json`
+(process-lifetime RSS `2.77 GB`, `4.46 GB` measured peak on 8k public states).
+At `2,048` tokens it scored `197 / 231` on the public items.
+
+Also shipped in `0.2.0`: `POST /v1/systemone` with structured JSON criteria,
+`gzip`/`zstd` up to `32 MiB`, `usage` accounting, `opendecision.client.Client`
+and TypeScript `systemone()`, `opendecision consistency`, free-memory guards,
+and experimental `lightning_vision` (up to 4 offline images) + `box` (mean IoU
+`0.89` on 24 synthetic targets; [images.md](docs/images.md)). The `0.2.0`
+release test baseline was **291 passed, 10 skipped** (plus TypeScript build and
+contract tests).
+
+## Verified evidence (pre-`0.2.0` baseline)
 
 The dependency-free suite covers schemas, backend contracts, registry, statement
 scoring, rubric scoring, structured state and options, typed questions,
@@ -250,28 +282,9 @@ point, and a detector is not a security boundary.
 
 ## Remaining work
 
-- Fit profiles per task family, not only per candidate count: the split-to-split
-  regression for `base` and the ECE regression for `multilingual` both point at
-  a single temperature per width being too coarse.
-- Choose and publish operating thresholds per candidate count now that a
-  per-count profile makes one global margin threshold incomparable.
-- Consider fitting to a calibration-aware objective rather than NLL, since the
-  two disagree for `multilingual`.
-- Extend calibration to the statement and rubric paths, which are scored through
-  different code and are currently excluded from fitting.
-- Raise prose-injection recall, the weak half of screening; the serialization
-  experiments are exhausted, so the next candidates are a fine-tune on the
-  training split with held-out groups, or an ensemble of screening statements.
-- Measure whether routing every two-way choice through the statement path
-  automatically is a safe default, rather than a documented pattern.
-- Measure `permutations` for the decoder and the `short` template for the
-  cross-encoders on the validation split before changing defaults.
-- Collect independently adjudicated, consented deployment data and calibrate per
-  task family. Preserve final groups while training any candidate scorer.
-- Implement dynamic request batching for the server, CoreML measurement, and an
-  optional Pydantic AI adapter only when benchmark evidence justifies them.
-- Publish a release only after package metadata, changelog, model notices, and
-  release checks are reviewed.
+Active `v0.3.0` work (`M6` → `M9`, 14 issues) and the deferred `M10` backlog
+are tracked in [docs/ecosystem-requirements.md](docs/ecosystem-requirements.md)
+under [Master Epic #76](https://github.com/GuilhermeBianeck/OpenDecision/issues/76).
 
 ## Deviations from the master specification
 

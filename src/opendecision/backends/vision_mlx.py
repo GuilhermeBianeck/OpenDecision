@@ -123,8 +123,20 @@ class VisionDecisionBackend(DecisionMLXBackend):
             prompts=[text],
             image_token_index=self._model.config.image_token_index,
         )
+        expanded_tokens = int(inputs["input_ids"].shape[-1])
+        if expanded_tokens > self.max_length:
+            raise BackendError(
+                f"Prompt with images expanded to {expanded_tokens} tokens, exceeding "
+                f"max_length={self.max_length}; shorten the state, remove images, or raise "
+                "max_length."
+            )
         extra = {k: v for k, v in inputs.items() if k not in ("input_ids", "attention_mask")}
-        output = self._model(inputs["input_ids"], mask=inputs.get("attention_mask"), **extra)
+        output = self._model(
+            inputs["input_ids"],
+            mask=inputs.get("attention_mask"),
+            logits_to_keep=1,
+            **extra,
+        )
         logits = getattr(output, "logits", output)[0, -1].astype(mx.float32)
         logprobs = logits - mx.logsumexp(logits)
         selected = logprobs[mx.array(self._letter_ids[:count])]

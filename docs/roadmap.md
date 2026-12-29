@@ -1,41 +1,46 @@
-# Research roadmap
+# Roadmap
 
-## Alpha: measurable local foundations
+OpenDecision shipped **`0.2.0`** on 24 October 2026 (`M1`–`M5` closed). Active
+planning for **`0.3.0`** lives in [ecosystem-requirements.md](ecosystem-requirements.md)
+under [Master Epic #76](https://github.com/GuilhermeBianeck/OpenDecision/issues/76).
 
-The alpha implements model-independent scoring, typed outputs, offline cached
-inference, batching, calibration, abstention, a local server, clients, and transparent
-synthetic evaluation. See [requirements](requirements.md),
-[ecosystem parity PRD (`v0.3`)](ecosystem-requirements.md), and [progress](../PROGRESS.md)
-for the exact verified scope and the `M6`–`M10` competitive parity milestones.
+## Shipped in `0.2.0` (`M1`–`M5`, closed)
 
-## Next evidence milestone
+- **M1 — Standard API:** `POST /v1/systemone` (`choice`, `score`, `noul`),
+  structured JSON criteria, `gzip`/`zstd` bodies up to `32 MiB`, `usage` counts,
+  Python `Client` / `DecisionModel.systemone()`, and TypeScript `systemone()`.
+- **M2 — Comparable evaluation:** JevBench `231` public items, negation
+  consistency, and option-order invariance via `opendecision consistency`.
+- **M3 — Decision-trained default:** `lightning` (`H2O-Lightning-4B` MLX 4-bit,
+  `204/231` public, `0.940` test accuracy, `0.0085` calibrated ECE) promoted to
+  Apple-silicon `auto`, with `MODEL-3` free-memory guards and `qwen35` fallback.
+- **M4 — Long context & robustness:** chunked MLX prefill (`16k` `lightning`,
+  `32k` `qwen35`), `scripts/long_context_curve.py`, appended-opinion flip probe,
+  and `--order-averaging K`.
+- **M5 — Experimental images:** `lightning_vision` (up to 4 offline images) and
+  the `box` question (mean IoU `0.89` on 24 synthetic targets).
 
-Collect independent deployment examples. Audit label quality and benchmark-family
-coverage. Compare candidate serialization, CPU/MPS and ONNX INT8, including changed
-calibration after quantization. Measure decision quality at fixed coverage and
-publish isolated process memory and HTTP latency. Run external comparisons only
-with explicit credentials, suitable data, and reported client-observed latency.
+See [CHANGELOG.md](../CHANGELOG.md) and [PROGRESS.md](../PROGRESS.md) for the
+full `0.2.0` release record and verified reports.
 
-## Training only after a baseline
+## Active `v0.3.0` (`M6` → `M9`)
 
-Use observed validation failures to define targeted training examples. Preserve
-untouched final test groups. Train an encoder candidate-scoring objective, compare
-to the frozen baseline, recalibrate on reserved data, and rerun all regression
-categories. Optional scripts live under [training](../training/README.md); this alpha
-does not include newly trained weights or claim improved model quality.
+Executed sequentially under [Master Epic #76](https://github.com/GuilhermeBianeck/OpenDecision/issues/76);
+full specs and acceptance bars are in [ecosystem-requirements.md](ecosystem-requirements.md):
 
-If a larger local scorer consistently helps, collect its soft targets on training
-cases and test distillation. External proprietary teacher data is not necessary
-for the local runtime and is not bundled.
+1. **M6 — Foundation & `H2O-Lightning-4B v2.0.6`:** `#67` (`SEC-1`), `#55`
+   (`ARCH-2`), `#54` (`ARCH-1`), `#50` (`MODEL-4`).
+2. **M7 — Additional backbones & routing:** `#51` (`MODEL-5`), `#52` (`MODEL-6`),
+   `#53` (`MODEL-7`).
+3. **M8 — Calibration, abstention, safety & context:** `#58` (`CAL-1`+`CAL-4`),
+   `#59` (`CAL-2`), `#60` (`CAL-3`), `#68` (`SEC-2`), `#69` (`CTX-2`).
+4. **M9 — Evaluation & release:** `#70` (`EVAL-4`, plus `vision_mlx.py:134`
+   `logits_to_keep=1` fix) and `#77` (`REL-1` PyPI/npm `0.3.0` release).
 
-## Later architecture work
+## Deferred (`M10`, `v0.4+`)
 
-- Shared-state encoding with question/candidate heads, subject to measured quality.
-- Dynamic server batching and cancellation-aware scheduling.
-- CoreML and broader platform support once correctness and export fidelity are established.
-- INT4 only with measured accuracy, calibration, memory, and latency tradeoffs.
-- Native multilingual benchmark curation and a validated Pydantic AI adapter.
-
-Performance targets from the original specification remain aspirations, not release
-guarantees. A PyPI/npm release requires package-name availability, release credentials,
-and a deliberate publishing step; repository installation is supported now.
+- `#56` (`ARCH-3` conditional 2× prefill re-read), `#57` (`ARCH-4` balanced
+  shared-KV layouts), `#62` (`API-6` OpenAI `/v1/decisions`), `#63` (`VIS-3`
+  8-image `3.28 MP` expansion), and Tier-2 `>16 GB` models (e.g., `Strands 26B-A4B`).
+- Independent deployment corpora, CoreML/dynamic server batching, and optional
+  training/distillation scripts under [training/README.md](../training/README.md).

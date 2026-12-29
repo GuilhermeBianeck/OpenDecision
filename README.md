@@ -313,13 +313,15 @@ python -m pip install -e '.[dev,server]'
 pytest
 ```
 
-The committed [report matrix](benchmarks/reports/README.md) covers all five
-backends on the 1,726-row test split: pooled objective accuracy 0.51–0.68,
-statement verification up to 0.963 (`base`), twelve-option routing up to 0.917
-on clean states (`decoder`), and — for every backend — a large drop on negated
-facts and near-total compliance with instructions embedded in the state. The
-last two have measured remedies in [patterns](docs/patterns.md). Read
-[PROGRESS.md](PROGRESS.md) for the slices behind every number.
+On the 1,726-row test split, the five earlier baselines in the committed
+[report matrix](benchmarks/reports/README.md) score `0.51–0.68` pooled
+objective accuracy (`base` reaches `0.963` on statement verification; `decoder`
+reaches `0.917` on clean twelve-option routing, with large negation drops and
+embedded-instruction compliance; see [patterns](docs/patterns.md)). The
+`Qwen3.5` MLX candidates reach `0.799` (`qwen35`) and `0.853` (`qwen35_4b`;
+`lfm25` `0.596`), and `lightning` reaches **`0.940`** (`0.008` calibrated ECE,
+`204 / 231` public items; [lightning report](benchmarks/reports/lightning-mps-test-calibrated.md)).
+Read [PROGRESS.md](PROGRESS.md) for the slices behind every number.
 
 Synthetic benchmark cases are transparent regression fixtures, not independent
 human judgments. Moral cases have no universal accuracy label. External provider

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+from types import SimpleNamespace
+
 import pytest
 
 from opendecision import DecisionModel
@@ -99,3 +102,118 @@ def test_the_vision_backend_is_its_own_opt_in_alias():
     assert backend.model_id == create_backend("lightning").model_id
     with pytest.raises(BackendError, match="Order averaging"):
         create_backend("lightning_vision", permutations=2)
+
+
+class _FakeArray:
+    """Minimal MLX array stand-in for shape, [0, -1] slicing, cast, and indexing."""
+
+    def __init__(self, data, shape=None):
+        self._data = data
+        self.shape = shape if shape is not None else (len(data),)
+
+    def __getitem__(self, item):
+        if item == (0, -1):
+            return _FakeArray(self._data[0][-1])
+        return _FakeArray([self._data[i] for i in item])
+
+    def astype(self, _dtype):
+        return _FakeArray([float(x) for x in self._data])
+
+    def __sub__(self, scalar):
+        return _FakeArray([x - scalar for x in self._data])
+
+    def tolist(self):
+        return list(self._data)
+
+
+class _FakeMX:
+    float32 = float
+
+    @staticmethod
+    def array(values):
+        return list(values)
+
+    @staticmethod
+    def logsumexp(values):
+        peak = max(values._data)
+        return peak + math.log(sum(math.exp(x - peak) for x in values._data))
+
+    @staticmethod
+    def eval(_value):
+        return None
+
+
+def _make_vision_backend(monkeypatch, *, max_length: int = 8192):
+    from opendecision.backends.vision_mlx import VisionDecisionBackend
+
+    backend = create_backend("lightning_vision", max_length=max_length)
+    assert isinstance(backend, VisionDecisionBackend)
+    backend._tokenizer = Characters()
+    backend._mx = _FakeMX()
+    backend._processor = object()
+    backend._letter_ids = [1, 3]
+    monkeypatch.setattr(backend, "load", lambda: None)
+    return backend
+
+
+def test_vision_score_passes_logits_to_keep_and_reads_last_token(monkeypatch):
+    backend = _make_vision_backend(monkeypatch)
+    input_ids = _FakeArray([[1, 2, 3]], shape=(1, 3))
+    attention_mask = _FakeArray([[1, 1, 1]], shape=(1, 3))
+    backend._prepare = lambda *_args, **_kwargs: {
+        "input_ids": input_ids,
+        "attention_mask": attention_mask,
+        "pixel_values": "pixels",
+    }
+    calls = []
+
+    class _FakeModel:
+        config = SimpleNamespace(image_token_index=151655)
+
+        def __call__(self, ids, **kwargs):
+            calls.append((ids, kwargs))
+            return SimpleNamespace(logits=_FakeArray([[[0.5, 2.5, -1.0, 0.0]]], shape=(1, 1, 4)))
+
+    backend._model = _FakeModel()
+    request = DecisionRequest(state="s", question="Pick one?", choices=["alpha", "beta"])
+    result = DecisionModel(backend=backend).choose_batch([request])[0]
+
+    assert len(calls) == 1
+    assert calls[0][0] is input_ids
+    assert calls[0][1] == {
+        "mask": attention_mask,
+        "logits_to_keep": 1,
+        "pixel_values": "pixels",
+    }
+    expected_alpha = math.exp(2.5) / (math.exp(2.5) + math.exp(0.0))
+    assert result.choice == "alpha"
+    assert result.probabilities["alpha"] == pytest.approx(expected_alpha)
+    assert result.probabilities["beta"] == pytest.approx(1.0 - expected_alpha)
+
+
+def test_vision_score_rejects_prompt_expanded_past_max_length(monkeypatch):
+    import opendecision.backends.vision_mlx as vision_mlx
+    from opendecision.errors import BackendError
+
+    backend = _make_vision_backend(monkeypatch, max_length=400)
+    pre_expansion = backend._encode(backend._prompt_text("s", "q", images=1))
+    assert len(pre_expansion) <= backend.max_length
+
+    monkeypatch.setattr(vision_mlx, "_pil", lambda _uri: object())
+    backend._prepare = lambda *_args, **_kwargs: {
+        "input_ids": _FakeArray([[0] * 500], shape=(1, 500)),
+        "attention_mask": _FakeArray([[1] * 500], shape=(1, 500)),
+    }
+    calls = []
+
+    class _FakeModel:
+        config = SimpleNamespace(image_token_index=151655)
+
+        def __call__(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            raise AssertionError("model must not be called when expanded prompt exceeds max_length")
+
+    backend._model = _FakeModel()
+    with pytest.raises(BackendError, match=r"expanded to 500 tokens.*max_length=400"):
+        backend._score("s", "q", ["stub-image"], 2)
+    assert calls == []

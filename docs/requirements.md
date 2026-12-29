@@ -1,42 +1,38 @@
 # Requirements map
 
-This document maps the master build specification to the alpha implementation.
-It distinguishes implemented behavior from research targets and deliberately
-does not turn a proposal into an unsupported performance claim.
+Current status as of **`0.2.0`** (24 October 2026). Forward `v0.3.0` targets live
+in [ecosystem-requirements.md](ecosystem-requirements.md). This table separates
+shipped, measured behavior from experimental or planned work.
 
-| Requirement area | Alpha status | Evidence / limitation |
+| Requirement area | Status (`0.2.0`) | Evidence / limitation |
 | --- | --- | --- |
-| Local-first finite-choice runtime | Implemented | Python SDK, offline cached Transformers adapters, demo fixture |
-| Typed schemas and validation | Implemented | Pydantic request/result models; duplicate, blank, size, and probability checks |
-| Shared backend protocol | Implemented | NLI, reward, reranker, demo, and content-addressed ONNX adapter |
-| Tiny/base/smart/multilingual/decoder tiers | Adapters implemented | Upstream checkpoints pinned; targets are not measured quality guarantees |
-| MLX Qwen3.5/LFM2.5 candidates | Implemented and measured | `qwen35` 0.799 and `qwen35_4b` 0.853 pooled objective accuracy against 0.675 for the portable baseline; `lfm25` 0.596 is not competitive. Reports committed; `auto` selects `qwen35` on Apple silicon |
-| Shared-state encoding | Implemented for `decoder` | One KV-cache prefix per distinct state; cross-encoders still pay per candidate |
-| Backend routing | Implemented | Measured task table in `opendecision.routing`; `task=` selects it |
-| Candidate sets beyond a backend's per-request cap | Implemented | `choose_wide` eliminates in rounds; distribution covers finalists |
-| Device selection | Implemented | `auto` resolves CUDA, then MPS, then CPU; MPS preference backed by a published measurement |
-| Choice / boolean / multi-label / ranking / batches | Implemented | Multi-label is independent binary scoring; shared-state batching is flattened |
-| Calibration | Implemented | Per-candidate-count temperature scaling with identity, dataset hash, and a held-out validation report; committed profiles for `tiny` and `base` |
-| Abstention | Implemented | Minimum top probability and top-two margin thresholds |
-| CLI | Implemented | `models`, `pull`, `doctor`, `decide`, `rank`, `boolean`, `serve`, `benchmark`, `calibrate` |
-| Local HTTP server | Implemented | FastAPI on loopback, resident load, bounded body/batch/concurrency |
-| TypeScript SDK | Implemented | Dependency-free fetch client with typed errors and contract tests |
-| Benchmark data and metrics | Implemented | 6,578 correlated synthetic rows from 538 seeds; objective, agent control, verification, robustness, ordinal, ranking, ambiguity, subjective, trolley |
-| Generative LLM baseline adapter | Optional | Explicit credentials and command required; no live comparison included |
-| Quantization / ONNX | Experimental | Tiny-only manifest-bound CPU artifact; `scripts/export_onnx.py` is explicit and separately verified |
-| CoreML / MPS optimization matrix | Planned | Hardware-specific measurement needs dedicated runs |
-| Fine-tuning and distillation | Planned | Baseline first; scripts must preserve split isolation |
-| Pydantic AI integration | Planned | Public Python API is stable enough for a future adapter |
-| Published package | Pending | Checkout installation works; no release credentials or PyPI/npm publish performed |
+| Local-first finite-choice runtime | Implemented | Python SDK, offline cached adapters (`local_files_only=True`), demo fixture |
+| Typed schemas and validation | Implemented | Pydantic request/result models; duplicate, blank, size, nesting, and probability checks |
+| Native + `/v1/systemone` API | Implemented | `choice`, `score`, `noul`/`boolean`, `rank`, `multi_label`, `ask`, structured JSON criteria, `gzip`/`zstd` up to `32 MiB`, `usage` tokens ([systemone.md](systemone.md)) |
+| Shared backend protocol | Implemented | NLI, reward, reranker, causal decoder, MLX decision, demo, and experimental ONNX adapter |
+| Decision-trained Apple-silicon default | Implemented & measured | `auto` selects `lightning` (`0.940` test acc, `204/231` public, `0.0085` ECE, `4.46 GB` peak), falling back to `qwen35` (`0.799`, `139/231`) when memory is short; `base` (`0.675`) off Apple silicon |
+| MLX candidates | Implemented & measured | `lightning`, `qwen35`, `qwen35_4b` (`0.853`), `lfm25` (`0.596`, legacy); reports in [benchmarks/reports/](../benchmarks/reports/README.md) and [lightning report](../benchmarks/reports/lightning-mps-test-calibrated.md) |
+| Shared-state encoding | Implemented for decoders | `mlx_decoder.py` caches the 1-way KV prefix across rotations/questions; cross-encoders score per candidate |
+| Backend routing & wide choice | Implemented | Measured task table in `opendecision.routing` (`task=`); `choose_wide` eliminates in rounds beyond 26 options |
+| Device, precision & memory guards | Implemented | `auto` picks CUDA → MPS → CPU (`bf16` GPU / `f32` CPU); `memory.py` refuses unsafe loads (CUDA/Windows checks planned in `#52`) |
+| Calibration | Implemented | Per-`K` temperature scaling with dataset hash & validation report; `lightning` profile in `src/opendecision/profiles/lightning.json` plus 12 profiles under `calibration/` (`base` verification decoupling tracked in `#58`) |
+| Abstention & prompt-injection guards | Implemented | Top probability and margin thresholds; `opendecision.guards.screen` (`97.5%` bracketed, `54%` prose recall; `#68` targets single-pass screen) |
+| Consistency & robustness probes | Implemented | `opendecision consistency` measures negation gap, order flips, and appended opinions ([consistency.md](consistency.md)); `--order-averaging K` |
+| Long context | Implemented (chunked) | `16k` (`lightning`) / `32k` (`qwen35`) chunked MLX prefill and curve script ([long-context.md](long-context.md)); `head_tail` / `422` tracked in `#69` |
+| Images & `box` | Experimental | `lightning_vision` accepts up to 4 offline images (`<= 1 MP`); synthetic `box` IoU `0.89` ([images.md](images.md)); `logits_to_keep=1` fix in `#70` |
+| CLI & local HTTP server | Implemented | `models`, `pull`, `doctor`, `decide`, `rank`, `boolean`, `serve`, `benchmark`, `calibrate`, `consistency`, `tasks`; loopback FastAPI server |
+| Python & TypeScript clients | Implemented | `opendecision.client.Client` and dependency-free TS client with `systemone()`, typed errors, and contract tests |
+| Benchmark data & public suite | Implemented | `6,578`-row synthetic corpus (`538` seeds, `101` groups) plus JevBench `231` public items ([public-benchmark.md](public-benchmark.md)) |
+| Generative LLM baseline adapter | Optional | Explicit credentials and command required; no remote calls by default |
+| Quantization / ONNX | Experimental | Tiny-only manifest-bound CPU artifact; broader export tracked in `#52` |
+| Published PyPI / npm packages | Planned (`#77`) | Checkout installation works now; trusted-publisher `0.3.0` release scheduled in `M9` |
+| CoreML / fine-tuning / distillation | Deferred (`M10+`) | Requires dedicated hardware runs and independent deployment data |
 
-The model adapters score candidates using different objectives. An adapter
-existing is not evidence that every arbitrary decision is accurate. The project
-requires real deployment data and independent evaluation before claiming that
-OpenDecision is better than any other decision system.
+Adapters score candidates using different objectives; presence in the registry
+is not a quality guarantee on arbitrary tasks. See [PROGRESS.md](../PROGRESS.md)
+for measured evidence and limitations.
 
 ## Acceptance checks
-
-The alpha acceptance path is:
 
 ```bash
 python -m pip install -e '.[dev,server,external]'
@@ -47,7 +43,6 @@ opendecision benchmark --model demo --limit 24 \
   --output local-reports/demo-smoke
 ```
 
-Real model acceptance additionally requires an explicit `opendecision pull`
-and records the exact revision, device, precision, latency scope, and report
-hash. The demo backend can verify plumbing but is excluded from model-quality
-claims.
+Real-model acceptance requires an explicit `opendecision pull` and records the
+revision, device, precision, latency scope, and dataset hash. The `demo` backend
+verifies plumbing only and is excluded from quality claims.
