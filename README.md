@@ -98,8 +98,10 @@ fixture, not an AI quality baseline.**
 
 See [composition patterns](docs/patterns.md) for the measured way to use these
 primitives together, and [progress and measured evidence](PROGRESS.md),
-[the assessment](docs/project-assessment.md) and
-[the requirements map](docs/requirements.md) for implementation and verification status.
+[the assessment](docs/project-assessment.md),
+[the requirements map](docs/requirements.md) and
+[the ecosystem PRD (`v0.3`)](docs/ecosystem-requirements.md) for implementation,
+verification status and next-release parity targets.
 
 ## Choose a model
 

@@ -4,8 +4,9 @@
 
 The alpha implements model-independent scoring, typed outputs, offline cached
 inference, batching, calibration, abstention, a local server, clients, and transparent
-synthetic evaluation. See [requirements](requirements.md) and [progress](../PROGRESS.md)
-for the exact verified scope.
+synthetic evaluation. See [requirements](requirements.md),
+[ecosystem parity PRD (`v0.3`)](ecosystem-requirements.md), and [progress](../PROGRESS.md)
+for the exact verified scope and the `M6`–`M10` competitive parity milestones.
 
 ## Next evidence milestone
 
