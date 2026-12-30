@@ -63,7 +63,10 @@ Key architectural & statistical milestones delivered in `M6`–`M9`:
   and `partition_additivity` (`1/6 = 0.1667` uniform baselines) to
   `opendecision consistency`, committed full `LocalLLaMA/typed-decisions`
   (`2,000` decisions) and JevBench `231` JSON + Markdown reports, and documented
-  full reproducibility in [docs/submissions.md](docs/submissions.md).
+  full reproducibility in [docs/submissions.md](docs/submissions.md). The
+  `v0.3.0` dependency-free CI test baseline is **456 passed, 25 skipped** (`82 %`
+  line coverage across `6,515` statements on Python 3.10, 3.12, and 3.13, plus 6
+  TypeScript build and client contract tests).
 
 ## Completed
 
@@ -345,9 +348,10 @@ point, and a detector is not a security boundary.
 
 ## Remaining work
 
-Active `v0.3.0` work (`M6` → `M9`, 14 issues) and the deferred `M10` backlog
-are tracked in [docs/ecosystem-requirements.md](docs/ecosystem-requirements.md)
-under [Master Epic #76](https://github.com/GuilhermeBianeck/OpenDecision/issues/76).
+Milestones `M6`–`M9` shipped in `v0.3.0` (30 December 2026); the deferred `M10`
+backlog (`v0.4+`) is tracked in
+[docs/ecosystem-requirements.md](docs/ecosystem-requirements.md) under
+[Master Epic #76](https://github.com/GuilhermeBianeck/OpenDecision/issues/76).
 
 ## Deviations from the master specification
 

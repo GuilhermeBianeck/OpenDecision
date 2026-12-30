@@ -9,7 +9,7 @@ npm run build
 npm test
 ```
 
-Install this directory in your application using `npm install /absolute/path/to/OpenDecision/packages/typescript`. Start a server with `opendecision serve` after downloading its model (`opendecision pull base`).
+Install from the `v0.3.0` GitHub Release tarball with `npm install https://github.com/GuilhermeBianeck/OpenDecision/releases/download/v0.3.0/opendecision-client-0.3.0.tgz`, or from a local checkout using `npm install /absolute/path/to/OpenDecision/packages/typescript`. Start a server with `opendecision serve` after downloading its model (`opendecision pull largha --device cpu` or `opendecision pull lightning --device mps`).
 
 ```ts
 import {OpenDecision, OpenDecisionHTTPError} from "@opendecision/client";

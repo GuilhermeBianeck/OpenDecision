@@ -1,6 +1,6 @@
 {
   "name": "@opendecision/client",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Typed client for the local OpenDecision HTTP API",
   "type": "module",
   "main": "./dist/index.js",

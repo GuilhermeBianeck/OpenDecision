@@ -1,0 +1,136 @@
+name: Release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      publish_pypi:
+        description: 'Publish Python distributions to PyPI via OIDC Trusted Publishing'
+        required: false
+        type: boolean
+        default: false
+      publish_npm:
+        description: 'Publish @opendecision/client to npm via OIDC Trusted Publishing'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  release-assets:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build Python wheel and sdist
+        run: |
+          mkdir -p dist/python dist/npm
+          python -m pip install --upgrade pip build
+          python -m build --outdir dist/python
+      - name: Smoke-test wheel in a clean isolated virtualenv
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python -m venv /tmp/od-clean-venv
+          /tmp/od-clean-venv/bin/pip install dist/python/*.whl
+          /tmp/od-clean-venv/bin/python -c '
+          import os, opendecision
+          tag = os.environ.get("RELEASE_TAG", "")
+          if tag.startswith("v"):
+              assert opendecision.__version__ == tag[1:], (opendecision.__version__, tag)
+          model = opendecision.DecisionModel("demo")
+          res = model.choose(
+              state="refund requested twice",
+              question="team?",
+              choices=["billing", "tech"],
+          )
+          assert res.choice in ("billing", "tech")
+          print("CLEAN VENV OK:", opendecision.__version__, res.choice)
+          '
+      - name: Build, test, and pack TypeScript client
+        working-directory: packages/typescript
+        run: |
+          npm ci
+          npm test
+          npm pack --pack-destination "$GITHUB_WORKSPACE/dist/npm"
+      - name: Upload Python distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/python/*
+          if-no-files-found: error
+      - name: Upload npm tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-dist
+          path: dist/npm/*.tgz
+          if-no-files-found: error
+      - name: Attach any missing distribution assets to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          existing="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+          for asset in dist/python/* dist/npm/*; do
+            name="$(basename "$asset")"
+            if ! printf '%s\n' "$existing" | grep -Fxq "$name"; then
+              gh release upload "$RELEASE_TAG" "$asset"
+            fi
+          done
+
+  publish-pypi:
+    needs: release-assets
+    # Gated until PyPI namespace transfer or alternate package name is configured
+    # (pypi.org/project/opendecision is currently held by an unrelated repository).
+    if: vars.PYPI_TRUSTED_PUBLISHER_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.publish_pypi)
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/opendecision
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist/python
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/python
+          attestations: true
+
+  publish-npm:
+    needs: release-assets
+    if: vars.NPM_TRUSTED_PUBLISHER_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.publish_npm)
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@opendecision/client
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Upgrade npm CLI for OIDC Trusted Publishing
+        run: npm install -g npm@^11
+      - run: npm ci
+        working-directory: packages/typescript
+      - run: npm test
+        working-directory: packages/typescript
+      - run: npm publish --provenance --access public
+        working-directory: packages/typescript

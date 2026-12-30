@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/GuilhermeBianeck/OpenDecision/actions/workflows/ci.yml/badge.svg)](https://github.com/GuilhermeBianeck/OpenDecision/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/code-MIT-blue.svg)](LICENSE)
-[![Status: v0.3.0](https://img.shields.io/badge/status-0.3.0-blue.svg)](CHANGELOG.md)
+[![Status: alpha](https://img.shields.io/badge/status-0.3.0%20alpha-orange.svg)](CHANGELOG.md)
 
 OpenDecision turns **state + question + finite choices** into a typed decision,
 a distribution over up to 255 choices in one forward pass, and an explicit
@@ -45,7 +45,21 @@ separate table and are never compared directly against zero-shot `lightning` or
 ## Start locally
 
 Python 3.10+ is supported; Python 3.12 is recommended for optional model runtimes.
-Install from a local checkout:
+Install directly from the `v0.3.0` GitHub Release wheel or `v0.3.0` git tag:
+
+```bash
+python3.12 -m venv .venv && source .venv/bin/activate
+# Apple silicon (MLX + local HTTP server) from the v0.3.0 GitHub Release wheel:
+python -m pip install "opendecision[mlx,server] @ https://github.com/GuilhermeBianeck/OpenDecision/releases/download/v0.3.0/opendecision-0.3.0-py3-none-any.whl"
+# Or portable PyTorch / CPU runtime from the pinned v0.3.0 git tag:
+python -m pip install "opendecision[inference,server] @ git+https://github.com/GuilhermeBianeck/OpenDecision.git@v0.3.0"
+```
+
+> **Note:** On PyPI, the `opendecision` package name belongs to an unrelated
+> third-party project — install from the GitHub Release wheel, pinned `git+https://`
+> tag URL, or a local checkout rather than `pip install opendecision`.
+
+Or install editable from a local checkout:
 
 ```bash
 git clone https://github.com/GuilhermeBianeck/OpenDecision.git

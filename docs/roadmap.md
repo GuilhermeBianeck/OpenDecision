@@ -1,8 +1,43 @@
 # Roadmap
 
-OpenDecision shipped **`0.2.0`** on 24 October 2026 (`M1`–`M5` closed). Active
-planning for **`0.3.0`** lives in [ecosystem-requirements.md](ecosystem-requirements.md)
-under [Master Epic #76](https://github.com/GuilhermeBianeck/OpenDecision/issues/76).
+OpenDecision shipped **`0.3.0`** on 30 December 2026 (`M6`–`M9` closed),
+following **`0.2.0`** on 24 October 2026 (`M1`–`M5` closed). Full `M6`–`M9`
+specifications and the deferred `M10` backlog live in
+[ecosystem-requirements.md](ecosystem-requirements.md) under
+[Master Epic #76](https://github.com/GuilhermeBianeck/OpenDecision/issues/76).
+
+## Shipped in `0.3.0` (`M6`–`M9`, closed)
+
+- **M6 — Foundation & `H2O-Lightning-4B v2.0.6` (`#67`, `#55`, `#54`, `#50`):**
+  literal `\u003c` / `\u003e` tokenizer control-token escaping (`0` injectable
+  special-token IDs), single-pass 255-option `WIDE_LABELS` readout with
+  surface-variant `logsumexp` (`choose_wide` up to `2,048`), internal
+  `<= 4,096`-token two-way full-attention prefill, and `lightning` /
+  `lightning_torch` upgraded to `H2O-Lightning-4B v2.0.6` (`208/231` JevBench
+  public, `0.9465` test accuracy, `0.0158` ECE, `80.5–80.8 ms` p50,
+  `4.21–4.40 GB` peak).
+- **M7 — Additional backbones & routing (`#51`, `#52`, `#53`):** pure-text 2B
+  `saif` / `saif_torch` low-memory fallback (`189/231` public, `0.9041` test
+  accuracy, `35.8–36.5 ms` p50, `2.31 GB` peak, `7.39%` opinion flip),
+  single-pass `largha` CPU default (`25.1 ms` PyTorch / `22.6 ms` ONNX, `0.0%`
+  order flips), generalized SHA-256 ONNX runtime, CUDA + Windows free-memory
+  probes, CI OSI license gate (`tests/test_catalog_licenses.py`), and refreshed
+  9-task `opendecision.routing`.
+- **M8 — Calibration, abstention, safety & context (`#58`, `#59`, `#60`, `#68`, `#69`):**
+  decoupled `T_choice[K]`, `T_statement`, and pooled `T_score` with 200-replicate
+  cluster-bootstrap validation-ECE guards (`base` verification ECE
+  `0.3642 → 0.0385`), empirical per-`K` cutoffs (`certified=False`) and opt-in
+  `--iid` downward LTT, explicit `ChoiceOption(is_fallback=True)` + `idk_cutoff`
+  (`100%` ambiguous fallback on `lightning`), single-pass 4-class `ask()` /
+  `guards.screen()` defense (`100%` recall, `0.67%–2.00%` FPR, `+23.65%` p50 on
+  `n=330`), and `2 MiB` states with `head_tail` / `prefix` / `error` (`422`)
+  truncation (`0.833` tail accuracy at `32k` & `64k`).
+- **M9 — Evaluation & release (`#70`, `#77`):** `clone_stability` and
+  `partition_additivity` coherence probes, committed `LocalLLaMA/typed-decisions`
+  (`2,000` decisions) and JevBench `231` suites ([submissions.md](submissions.md)),
+  `vision_mlx.py` `logits_to_keep=1` + post-image-expansion `max_length` fix, and
+  `v0.3.0` release distributions + OIDC Trusted Publishing workflow
+  (`.github/workflows/release.yml`).
 
 ## Shipped in `0.2.0` (`M1`–`M5`, closed)
 
@@ -21,21 +56,7 @@ under [Master Epic #76](https://github.com/GuilhermeBianeck/OpenDecision/issues/
   the `box` question (mean IoU `0.89` on 24 synthetic targets).
 
 See [CHANGELOG.md](../CHANGELOG.md) and [PROGRESS.md](../PROGRESS.md) for the
-full `0.2.0` release record and verified reports.
-
-## Active `v0.3.0` (`M6` → `M9`)
-
-Executed sequentially under [Master Epic #76](https://github.com/GuilhermeBianeck/OpenDecision/issues/76);
-full specs and acceptance bars are in [ecosystem-requirements.md](ecosystem-requirements.md):
-
-1. **M6 — Foundation & `H2O-Lightning-4B v2.0.6`:** `#67` (`SEC-1`), `#55`
-   (`ARCH-2`), `#54` (`ARCH-1`), `#50` (`MODEL-4`).
-2. **M7 — Additional backbones & routing:** `#51` (`MODEL-5`), `#52` (`MODEL-6`),
-   `#53` (`MODEL-7`).
-3. **M8 — Calibration, abstention, safety & context:** `#58` (`CAL-1`+`CAL-4`),
-   `#59` (`CAL-2`), `#60` (`CAL-3`), `#68` (`SEC-2`), `#69` (`CTX-2`).
-4. **M9 — Evaluation & release:** `#70` (`EVAL-4`, plus `vision_mlx.py:134`
-   `logits_to_keep=1` fix) and `#77` (`REL-1` PyPI/npm `0.3.0` release).
+full `0.3.0` and `0.2.0` release records and verified reports.
 
 ## Deferred (`M10`, `v0.4+`)
 

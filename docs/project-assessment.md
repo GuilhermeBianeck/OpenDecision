@@ -1,5 +1,5 @@
 > [!NOTE]
-> **Archived `0.1.0a1` snapshot (18 Sep 2026).** Superseded by `0.2.0` (`lightning`).
+> **Archived `0.1.0a1` snapshot (18 Sep 2026).** Superseded by `0.2.0` and `0.3.0` (`lightning` v2.0.6, `saif`, `largha`).
 > See [PROGRESS.md](../PROGRESS.md) and [ecosystem-requirements.md](ecosystem-requirements.md) for current state.
 
 # Project reality: a local decision engine

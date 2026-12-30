@@ -574,3 +574,28 @@ def test_cli_calibrate_target_risk_requires_iid_and_rejects_correlated_datasets(
     assert profile.certified_cutoff(2) is not None
     assert profile.empirical_cutoff(2) is not None
     assert profile.empirical_cutoff(2)["certified"] is False
+
+
+def test_package_versions_align(capsys: pytest.CaptureFixture[str]) -> None:
+    import re
+    from pathlib import Path
+
+    import opendecision
+
+    repo_root = Path(__file__).resolve().parents[1]
+    pyproject_text = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+    match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_text, re.MULTILINE)
+    assert match is not None
+    assert opendecision.__version__ == "0.3.0"
+    assert match.group(1) == opendecision.__version__
+
+    ts_pkg = json.loads((repo_root / "packages/typescript/package.json").read_text("utf-8"))
+    ts_lock = json.loads((repo_root / "packages/typescript/package-lock.json").read_text("utf-8"))
+    assert ts_pkg["version"] == opendecision.__version__
+    assert ts_lock["version"] == opendecision.__version__
+    assert ts_lock["packages"][""]["version"] == opendecision.__version__
+
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args(["--version"])
+    assert exc.value.code == 0
+    assert capsys.readouterr().out.strip() == f"OpenDecision {opendecision.__version__}"

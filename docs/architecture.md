@@ -46,10 +46,12 @@ Loading uses safetensors and disables custom remote code. Optional heavyweight
 dependencies are imported only by their corresponding functionality.
 
 For long inputs, the scorer preserves the full question and choice and truncates
-the state prefix to the selected token budget. It reports the truncation in metadata
-and emits a warning. If question and choice leave insufficient state capacity,
-the request fails instead of silently changing the choice. Applications needing
-tail facts should summarize or chunk explicitly; prefix truncation loses tail facts.
+the state to the selected token budget according to `truncation` (`"head_tail"`
+by default, preserving both head and tail tokens; `"prefix"` for head-only
+truncation; `"error"` to fail with `InputTooLongError` / HTTP `422`). It reports
+truncation in metadata and emits a warning. If question and choice leave
+insufficient state capacity, the request fails instead of silently changing the
+choice.
 
 One `DecisionModel` serializes its model operations through a lock. Concurrent HTTP
 requests are admitted through a bounded gate and inference runs in a worker thread.

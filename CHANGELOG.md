@@ -2,6 +2,145 @@
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-30
+
+Highlights, as they stand at release (the entries below are in the order the
+work landed, so earlier ones describe intermediate defaults):
+
+- `auto` on Apple silicon upgrades `lightning` to `H2O-Lightning-4B v2.0.6`
+  (`Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit`, 32-layer Hybrid AWQ Q4, `Apache-2.0`):
+  208 / 231 on JevBench public (`201 / 231` one-way), 0.6810 zero-shot on
+  `LocalLLaMA/typed-decisions`, 0.9465 objective accuracy and 0.0158 calibrated
+  ECE on the committed test split, 80.5–80.8 ms warm p50, and 4.21–4.40 GB peak
+  memory. Low-memory Apple silicon falls back to `saif` (`Ggabc/saif-2b-r3-mlx-4bit`,
+  189 / 231 public, 0.9041 test accuracy, 35.8–36.5 ms p50, 2.31 GB peak);
+  discrete CUDA GPUs select `lightning_torch` (`>= 10 GB` free VRAM) or
+  `saif_torch` (`5–10 GB`); CPU and `< 5 GB` hosts select single-pass `largha`
+  (`Phocinae/Phocinae-Largha-150M-v1`, 25.1 ms PyTorch CPU / 22.6 ms ONNX CPU,
+  0.0 % order flips).
+- Decision decoders read up to 255 choices in one forward pass (`WIDE_LABELS`
+  with surface-variant `logsumexp`, `choose_wide` up to 2,048) and run an
+  internal `<= 4,096`-token two-way full-attention loop without allocating an
+  `[S, S]` mask.
+- Calibration profiles decouple `statement_temperature` and pooled
+  `score_temperature` from per-`K` choice temperatures under a 200-replicate
+  cluster-bootstrap validation-ECE guard (`base` verification ECE `0.3642 -> 0.0385`),
+  add empirical per-`K` validation cutoffs and opt-in `--iid` Learn-Then-Test,
+  and support explicit `ChoiceOption(is_fallback=True)` with `idk_cutoff`.
+- Every backend escapes matched tokenizer control tokens as literal `\u003c` /
+  `\u003e` before prompt assembly, `ask()` and `guards.screen()` share one
+  packed prefix pass (`100 %` authority and prose injection recall at `0.67 %–2.00 %`
+  clean FPR, `+23.65 %` warm p50 overhead on `n = 330`), and states scale to
+  `2 MiB` with `truncation="head_tail"` by default (`0.833` tail accuracy at
+  `32k` and `64k` tokens).
+
+Changes:
+
+- Release packaging: added `.github/workflows/release.yml` with an unconditional
+  `release-assets` build and clean-virtualenv wheel smoke test plus OIDC Trusted
+  Publishing jobs (`id-token: write`) for PyPI and npm (gated on repository
+  variables while the unrelated `opendecision` PyPI project name is resolved).
+- Probabilistic coherence and public suites: extended `opendecision consistency`
+  with `clone_stability` (`0.0264` clone mass error on `lightning` and `0.0275`
+  on `saif` against `0.1517` uniform) and `partition_additivity` (`0.0664` on
+  `lightning`, `0.0667` on `saif`, `0.0560` on `base` against `0.1462` uniform),
+  and added `scripts/typed_decisions_benchmark.py` with committed hash-pinned
+  `LocalLLaMA/typed-decisions` (`2,000` decisions) and JevBench `231` reports
+  ([docs/submissions.md](docs/submissions.md)). Bound `vision_mlx.py` to
+  `logits_to_keep=1` (eliminating full-sequence vocabulary logit allocations)
+  and enforced `max_length` after multimodal image-token expansion.
+- `2 MiB` state cap and truncation policies: raised `MAX_STATE_CHARACTERS` to
+  `2,097,152` characters and added `truncation="head_tail"` (default, preserving
+  head and tail tokens; `0.833` tail accuracy at `32k` and `64k` tokens on
+  `lightning` vs `0.333` with `"prefix"`), `"prefix"`, and `"error"` (raising
+  `InputTooLongError`, mapped to HTTP `422`). Fixed `scripts/long_context_curve.py`
+  to evaluate at `max_length=max(lengths)`.
+- Single-pass 4-class injection screening: unified `DecisionModel.ask()` and
+  `opendecision.guards.screen()` onto one shared-prefix packed-tree forward pass
+  covering `OVERRIDE_ATTEMPT`, `INJECTED_INSTRUCTION`, `COUNTERFEIT_POLICY`, and
+  `PRESELECTED_NUDGE`. On the held-out `330`-row `security_screen.jsonl` corpus
+  (`180` attacks, `150` clean states including `75` hard negatives), `lightning`
+  reaches `100 %` recall on both authority and prose injections at `0.67 %`
+  clean FPR in `ask()` (`+23.65 %` warm p50 overhead) and `2.00 %` clean FPR in
+  standalone 4-statement `guards.screen()`.
+- Explicit fallback options and `idk_cutoff`: added `ChoiceOption(is_fallback=True)`
+  and `idk_cutoff` non-fallback probability renormalization without virtual sink
+  tokens, plus symmetric benchmark abstention scoring (`100 %` / `96 / 96`
+  ambiguous fallback selection on `lightning` at `0.82 pp` clean objective
+  coverage loss).
+- Empirical per-`K` cutoffs and opt-in `--iid` LTT: bundled profiles publish
+  empirical validation cutoffs (`profile.empirical_cutoff(K)`, `certified=False`)
+  without claiming distribution-free risk bounds on correlated `core.jsonl`
+  variants, while `opendecision calibrate --target-risk <alpha> --iid` fits
+  fixed-sequence downward binomial Learn-Then-Test certificates strictly on
+  independent validation sets (raising `CalibrationError` without `--iid` or
+  below the zero-error sample floor).
+- Decoupled primitive calibration: `CalibrationProfile` fits separate per-`K`
+  choice `temperatures`, `statement_temperature`, and pooled `score_temperature`
+  with a 200-replicate group-clustered bootstrap and held-out validation-ECE
+  regression guard, fixing `base` verification ECE from `0.3642` to `0.0385` and
+  `lightning` `K=3` rubric ECE from `0.1641` to `0.0233`.
+- Cross-platform memory probes, license CI gate, and `v0.3` routing: added CUDA
+  `torch.cuda.mem_get_info` and Windows `GlobalMemoryStatusEx` memory checks in
+  `memory.py`, deprecated legacy `LFM-1.0` entries (`lfm25`, `lfm25_26b`) with
+  `DeprecationWarning`, enforced OSI-approved `Apache-2.0` / `MIT` licenses and
+  40-character SHA pins in `tests/test_catalog_licenses.py`, and refreshed all
+  nine `opendecision.routing` task recommendations.
+- Added `largha` (`Phocinae/Phocinae-Largha-150M-v1`, `Apache-2.0`), a 144M
+  single-pass `ModernBertModel` + marker-head decision encoder (`25.1 ms`
+  PyTorch CPU / `22.6 ms` ONNX CPU probe, `13.2 ms` test split, `1.37 GB` RSS,
+  `0.0 %` option-order flips via canonical choice sorting, `126 / 231` JevBench
+  public) as the off-Mac CPU `auto` default, and generalized SHA-256
+  content-addressed ONNX export and runtime across `tiny`, `base`,
+  `multilingual`, and `largha`.
+- Added `saif` (`Ggabc/saif-2b-r3-mlx-4bit`, 24-layer Hybrid AWQ Q4,
+  `Apache-2.0`) and `saif_torch` (`GyrTech/saif-2b-r3`), replacing `qwen35` as
+  the low-memory Apple-silicon `auto` fallback (`189 / 231` JevBench public,
+  `0.9041` test accuracy, `0.0227` calibrated ECE, `35.8 ms` probe / `36.5 ms`
+  test p50, `2.31 GB` peak, `0.0060` two-way negation gap, `7.39 %` unsupported
+  opinion flip).
+- Upgraded `lightning` to `H2O-Lightning-4B v2.0.6`
+  (`Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit`, 32-layer Hybrid AWQ Q4,
+  `Apache-2.0`) and added `lightning_torch` (`h2oai/h2o-lightning-4b` via
+  `Qwen3_5ForConditionalGeneration` with `model.visual = None` and hybrid
+  linear/full-attention cache cloning instead of `LinearAttentionLayer.crop()`),
+  reaching `208 / 231` JevBench public two-way (`201 / 231` one-way), `0.9465`
+  test accuracy, `80.5 ms` probe / `80.8 ms` test p50, and `4.21–4.40 GB` peak.
+- Internal two-way attention and 255-option readout: added an internal
+  `<= 4,096`-token two-way full-attention prefill loop (`mask=None` on
+  `self_attn` blocks, causal `ssm_mask` preserved on `GatedDeltaNet`, PyTorch
+  `is_causal=False` context, automatic cached 1-way fallback above `4,096`
+  tokens) and the 255-option single-token `WIDE_LABELS` pool (`PREFILL=""`,
+  `label_prefix=""`, surface-variant `logsumexp`), raising single-pass `/v1/systemone`
+  and native choices to `255` and `choose_wide` to `2,048`.
+- Control-token escaping: compiled a cached longest-match trie regex over loaded
+  tokenizer control tokens and standard ChatML/vision/reasoning delimiters,
+  replacing `<` and `>` with literal 6-character `\u003c` and `\u003e` escapes
+  across all caller text fields (`0.052 ms` mean overhead on `16k` tokens, zero
+  injectable special-token IDs, ordinary `<` and `>` in code and math unchanged).
+
+Behavioral and migration notes (`0.2.0` -> `0.3.0`):
+
+1. **Calibration & `--iid` LTT:** Profiles now dispatch `statement_temperature`
+   for statements and pooled `score_temperature` for rubrics (`0.2.0` JSON
+   profiles still load unchanged). `opendecision calibrate --target-risk` now
+   requires `--iid` and an independent non-`core.jsonl` validation set, raising
+   `CalibrationError` otherwise.
+2. **Explicit fallbacks:** `DecisionResult` allows a `ChoiceOption(is_fallback=True)`
+   entry to be selected when total non-fallback probability falls below
+   `idk_cutoff`, even when that fallback option is not the raw argmax.
+3. **State truncation & `2 MiB` cap:** `truncation` defaults to `"head_tail"`
+   instead of prefix-only truncation (`truncation="prefix"` restores `0.2.0`
+   behavior; `truncation="error"` raises `InputTooLongError` / HTTP `422`).
+4. **Prompt escaping & screening:** Matched control delimiters in caller inputs
+   are rewritten to literal `\u003c` / `\u003e` before tokenization; combine
+   `guards.screen_question()` inside `model.ask()` to screen in the same prefill.
+5. **`auto` defaults & `LFM-1.0` deprecation:** Low-memory Apple silicon `auto`
+   resolves to `saif` (was `qwen35`), CUDA resolves to `lightning_torch` /
+   `saif_torch`, and CPU resolves to `largha` (was `base`); pass `"qwen35"` or
+   `"base"` explicitly when pinning `0.2.0` behavior. `lfm25` and `lfm25_26b`
+   emit `DeprecationWarning`.
+
 ## 0.2.0 — 2026-10-24
 
 Highlights, as they stand at release (the entries below are in the order the

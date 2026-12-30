@@ -1,8 +1,9 @@
 # Ecosystem requirements: OpenDecision `v0.3.0`
 
-Target: `v0.3.0` after shipped `0.2.0` (`M1`–`M5` closed, 24 Oct 2026). Tracked
-under [Master Epic #76][epic76] in four sequential waves (`M6` → `M9`) plus a
-deferred `M10` backlog. Each item carries an ID, audit fixes, and acceptance bar.
+Status: `v0.3.0` shipped 30 Dec 2026 (`M6`–`M9` closed), after `0.2.0` (`M1`–`M5`
+closed, 24 Oct 2026). Executed under [Master Epic #76][epic76] in four sequential
+waves (`M6` → `M9`) with a deferred `M10` backlog (`v0.4+`). Each item records its
+ID, audit fixes, and acceptance bar.
 
 [epic76]: https://github.com/GuilhermeBianeck/OpenDecision/issues/76
 
@@ -47,7 +48,7 @@ deferred `M10` backlog. Each item carries an ID, audit fixes, and acceptance bar
 - **Offline safe loading:** Runtime enforces `local_files_only=True`,
   safetensors only, `trust_remote_code=False`, and no remote URL fetches.
 
-## Active `v0.3.0` roadmap (`M6` → `M9`, 14 issues)
+## Shipped `v0.3.0` roadmap (`M6` → `M9`, 14 issues)
 
 ### M6 — Foundation & `H2O-Lightning-4B v2.0.6`
 
@@ -133,9 +134,11 @@ deferred `M10` backlog. Each item carries an ID, audit fixes, and acceptance bar
   `vision_mlx.py:134` `logits_to_keep=1` + post-expansion token-length fix
   (stops `12.71 GB` logits alloc; 8-image expansion stays in `#63`).
   *Accept:* hash-pinned reports committed; `vision_mlx.py` memory test passes.
-- **#77 (`REL-1`) PyPI & npm `0.3.0` release.** Publish `opendecision` to PyPI
-  and the TypeScript client to npm via trusted publishers (`pip install` does
-  not exist yet). *Accept:* clean venv installs `opendecision==0.3.0`.
+- **#77 (`REL-1`) Release `0.3.0` artifacts & OIDC workflows.** Build wheel,
+  sdist, and `@opendecision/client` tarball in `.github/workflows/release.yml`
+  with OIDC Trusted Publishing (`id-token: write`) for PyPI and npm (gated on
+  repo variables while the unrelated PyPI `opendecision` project name is
+  resolved). *Accept:* clean venv installs `opendecision==0.3.0`.
 
 ## M10 — Deferred backlog (`v0.4+`)
 
