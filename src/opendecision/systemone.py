@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Union
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, PrivateAttr, field_validator, model_validator
 
 from opendecision.images import extract_images
 from opendecision.schemas import (
@@ -118,6 +118,17 @@ class NoulCriteria(PublicModel):
 
     true: JsonValue = None
     false: JsonValue = None
+    _order: tuple[Literal["true", "false"], ...] = PrivateAttr(default=("true", "false"))
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _capture_key_order(cls, data: Any, handler: Any) -> NoulCriteria:
+        instance: NoulCriteria = handler(data)
+        if isinstance(data, dict):
+            seen = [k for k in data if k in ("true", "false")]
+            rest = [k for k in ("true", "false") if k not in seen]
+            instance._order = tuple(seen + rest)  # type: ignore[assignment]
+        return instance
 
 
 class NoulSpec(PublicModel):
@@ -243,7 +254,16 @@ def _to_question(spec: ChoiceSpec | ScoreSpec | NoulSpec) -> Any:
             question=_text(spec.instructions, "instructions"),
             levels=[_text(level, "score level") for level in spec.criteria],
         )
-    return BooleanQuestion(statement=_statement(spec))
+    question = BooleanQuestion(statement=_statement(spec))
+    if spec.criteria is not None:
+        raw_instructions = _text(spec.instructions, "instructions")
+        options: list[tuple[bool, str]] = []
+        for key in spec.criteria._order:
+            value = getattr(spec.criteria, key)
+            rendered = "" if value is None else render(value).strip()
+            options.append((key == "true", rendered if rendered else key))
+        question._noul_options = (raw_instructions, tuple(options))
+    return question
 
 
 def _to_answer(result: Any) -> ChoiceAnswer | ScoreAnswer | NoulAnswer:

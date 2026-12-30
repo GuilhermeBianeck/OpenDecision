@@ -12,7 +12,8 @@ Verified against the upstream Hugging Face model cards, configs, and Hub file me
 | `qwen35` | [mlx-community/Qwen3.5-2B-4bit](https://huggingface.co/mlx-community/Qwen3.5-2B-4bit/tree/674aaa7240b91e8012fcad5d791b7dfe5ba90207) | Apache-2.0 | 1,722,271,785 bytes | 2B |
 | `lfm25` | [LiquidAI/LFM2.5-1.2B-Instruct-MLX-4bit](https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-MLX-4bit/tree/7ccafdb04c36936f4f1c4685198c6c9a40275932) | LFM-1.0 | 658,540,250 bytes | 1.2B |
 | `qwen35_4b` | [mlx-community/Qwen3.5-4B-4bit](https://huggingface.co/mlx-community/Qwen3.5-4B-4bit/tree/0e7ffd5c629ef7719d4cbc04069232580bfa9d9c) | Apache-2.0 | 3,034,300,695 bytes | 4B |
-| `lightning` | [netprojects/h2o-lightning-4b-mlx-q4](https://huggingface.co/netprojects/h2o-lightning-4b-mlx-q4/tree/2bda86b6f1ecbb5e6055f9fe8986f2a6e06849e4) | Apache-2.0 | 3,034,299,183 bytes | 4B |
+| `lightning` | [Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit](https://huggingface.co/Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit/tree/bc1df1f5d81834489f2c6ff1dc6cd2c02412d702) | Apache-2.0 | 3,034,301,568 bytes | 4B |
+| `lightning_vision` | [Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit](https://huggingface.co/Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit/tree/bc1df1f5d81834489f2c6ff1dc6cd2c02412d702) | Apache-2.0 | 3,034,301,568 bytes | 4B |
 | `lfm25_26b` | [LiquidAI/LFM2.5-2.6B-MLX-4bit](https://huggingface.co/LiquidAI/LFM2.5-2.6B-MLX-4bit/tree/04efa23776ce61ec34ec95ec34c859854c89542b) | LFM-1.0 | 1,583,152,892 bytes | 2.6B |
 
 Sizes above count `model.safetensors` only; tokenizers and metadata add disk space. Values are from each model's official Hub API `?blobs=true` response. DeBERTa also has a 512-element integer buffer, excluded from the parameter count. These are actual upstream artifact sizes, not the smaller quantization targets in the project proposal. The multilingual model is substantially larger than the default base model.
@@ -33,16 +34,24 @@ qwen35        674aaa7240b91e8012fcad5d791b7dfe5ba90207
 lfm25         7ccafdb04c36936f4f1c4685198c6c9a40275932
 qwen35_4b     0e7ffd5c629ef7719d4cbc04069232580bfa9d9c
 lfm25_26b     04efa23776ce61ec34ec95ec34c859854c89542b
-lightning     2bda86b6f1ecbb5e6055f9fe8986f2a6e06849e4
+lightning     bc1df1f5d81834489f2c6ff1dc6cd2c02412d702
 ```
 
-`lightning` is a 4-bit MLX conversion, published by NetProjects, of
-[h2oai/h2o-lightning-4b](https://huggingface.co/h2oai/h2o-lightning-4b)
-(Apache-2.0), itself a decision fine-tune of Qwen3.5 4B (Apache-2.0). The
-conversion is not affiliated with H2O.ai. Its repository also ships a Python
-serving script; `pull` and offline loading use the same file allow-list, so that
-script is never downloaded or run. `lightning_vision` is the same pinned
-snapshot, loaded through mlx-vlm with its vision tower.
+`lightning` is a 4-bit MLX conversion (`affine`, `bits=4`, `group_size=64`,
+128-group hybrid activation-aware weight quantization across all 32 layers) of
+[h2oai/h2o-lightning-4b](https://huggingface.co/h2oai/h2o-lightning-4b/tree/16910602afefc1ac381cc2a2e6f4fd51856b8ac4)
+`v2.0.6` (`16910602afefc1ac381cc2a2e6f4fd51856b8ac4`, Apache-2.0), itself a
+decision fine-tune of
+[Qwen/Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B/tree/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a)
+(`851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a`, Apache-2.0). The conversion is not
+affiliated with H2O.ai. The pinned repository ships weights-only safetensors,
+the verbatim upstream `tokenizer.json` (`sha256: 5f9e4d4901a9...`, verified
+against all 24 upstream tokenizer probes), JSON/Jinja configuration, and all
+upstream license and notice files (`LICENSE`, `LICENSE-APACHE-2.0`,
+`LICENSE-cygnet`, `LICENSE-flexdm`, `LICENSE-wcole3`, `NOTICE`), with zero
+Python code files; `pull` and offline loading enforce the same file allow-list.
+`lightning_vision` is the same pinned snapshot, loaded through `mlx-vlm` with
+its `bfloat16` vision tower preserved.
 
 `opendecision pull <alias>` explicitly downloads the pinned safetensors weights, tokenizer files, configuration, and available license/model-card files into the standard Hugging Face cache. It then loads the checkpoint and runs a public smoke input. The report includes the revision, declared license, unique snapshot file bytes, scores, device, and runtime precision. A successful smoke test verifies inference plumbing; it makes no decision-quality claim.
 
@@ -62,7 +71,7 @@ Measured on the reference machine (MPS, float32, warm, one `choose` per cell): t
 
 All adapters flatten candidates across requests into real tensor batches and return raw scores. Neither these scores nor a softmax of them are calibrated correctness probabilities. NLI entailment, learned preference, and retrieval relevance are different objectives; adapting them to arbitrary decisions requires evaluation.
 
-- **lightning:** reproduce the prompt the checkpoint was fine-tuned on. A fixed system turn ("You are a decision engine. …"), then one user turn of `record: {state}`, `question: {question}` and `options:` with one `A) name: description` line per option (a bare option repeats its name), the assistant turn with an empty think block, and `Answer:` already written. The raw score of an option is the log-probability of ` A`, ` B`, … (with the leading space) as the next token. A boolean is the question `{statement}` with options `true: the statement holds` and `false: it does not`; it has no unknown slot, so `unsupported` is zero. The default context is 8,192 tokens. Prefix caching and truncation are the MLX backend's.
+- **lightning:** reproduce the Cygnet v2 trimmed prompt contract (`"cygnet-trimmed-v2"`) that `h2oai/h2o-lightning-4b` `v2.0.6` was trained on. A fixed system turn (`"You are a calibration engine: given a state, a question and lettered options, reply with exactly one option letter (no prose, words, punctuation, or explanation)."`), then one user turn holding the state (plain string verbatim, structured records/lists as compact JSON), a blank line, the question, a blank line, one `<label>. <criterion>` line per option across the 255-label trained pool (`A`–`Z`, `a`–`z`, 23 Greek letters, and 180 single-token BPE subwords), a blank line, `"Answer with exactly one letter:"`, and an assistant turn ending in an empty `<think>\n\n</think>\n\n` block with empty prefill. Prompts up to `4,096` tokens run internal two-way full attention (`two_way=True`: unmasked `self_attn` layers interleaved with causal `GatedDeltaNet` recurrence), falling back to causal prefix caching above `4,096` tokens. The raw score of each option is the surface-variant `logsumexp` over that label's token-id group at the first output position. A boolean statement uses options `"the statement holds"` and `"it does not"` (or caller-supplied `/v1/systemone` `noul` criteria); it has no unknown slot, so `unsupported` is zero. The default context is 8,192 tokens. Legacy `"record-question-options-v1"` remains available for `v1.x` checkpoints.
 
 The other MLX candidates are opt-in Apple-silicon backends. They use the upstream
 tokenizer chat template, 4-bit affine weights, and a native MLX cache. They are

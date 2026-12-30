@@ -1,25 +1,25 @@
 {
   "version": 1,
   "method": "temperature_scaling",
-  "temperature": 0.5652743541854892,
+  "temperature": 0.5456039725475754,
   "temperatures": {
-    "2": 0.3500299983852648,
-    "4": 0.7410368836370694,
-    "12": 0.5428395389864741
+    "2": 0.5768441771203622,
+    "4": 0.5159131782408077,
+    "12": 0.3201621444096953
   },
   "backend": "lightning",
-  "model": "netprojects/h2o-lightning-4b-mlx-q4",
-  "revision": "2bda86b6f1ecbb5e6055f9fe8986f2a6e06849e4",
+  "model": "Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit",
+  "revision": "bc1df1f5d81834489f2c6ff1dc6cd2c02412d702",
   "template": "default",
   "task_family": "objective_agent_control",
   "max_length": 8192,
   "precision": "q4",
   "dataset_sha256": "914ad6aaac290b4ba10ef5d40abd5a41b30e0cfe5cd0e3942c0ecdc46c28bfd3",
   "split": "calibration",
-  "sample_count": 741,
+  "sample_count": 3372,
   "choice_count_min": 2,
   "choice_count_max": 12,
-  "nll_before": 0.2755162331273675,
-  "nll_after": 0.17867547606830678,
-  "created_at": "2026-10-19T09:52:36.405930+00:00"
+  "nll_before": 0.20412933769479566,
+  "nll_after": 0.13324915181869315,
+  "created_at": "2026-12-30T05:23:31.529615+00:00"
 }

@@ -650,19 +650,16 @@ class DecisionModel:
         scores: dict[str, ScoreRequest] = {}
         for key, spec in request.questions.items():
             if isinstance(spec, BooleanQuestion):
-                statements.append(
-                    (
-                        key,
-                        StatementRequest(
-                            state=request.state,
-                            statement=spec.statement,
-                            abstain_threshold=spec.abstain_threshold,
-                            margin_threshold=spec.margin_threshold,
-                            unsupported_threshold=spec.unsupported_threshold,
-                            images=request.images,
-                        ),
-                    )
+                statement_request = StatementRequest(
+                    state=request.state,
+                    statement=spec.statement,
+                    abstain_threshold=spec.abstain_threshold,
+                    margin_threshold=spec.margin_threshold,
+                    unsupported_threshold=spec.unsupported_threshold,
+                    images=request.images,
                 )
+                statement_request._noul_options = spec._noul_options
+                statements.append((key, statement_request))
                 continue
             candidates = spec.levels if isinstance(spec, ScoreQuestion) else spec.choices
             decisions.append(

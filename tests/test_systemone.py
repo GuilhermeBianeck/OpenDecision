@@ -310,7 +310,7 @@ def test_systemone_serves_255_options_in_single_pass_on_decoder_backend(monkeypa
         )
     assert response.status_code == 200, response.text
     assert len(calls) == 1 and len(calls[0][1]) == 1
-    assert f"{WIDE_LABELS[254]}) opt_254: candidate description 254" in calls[0][1][0]
+    assert f"{WIDE_LABELS[254]}. candidate description 254" in calls[0][1][0]
     answer = response.json()["answers"]["route"]
     assert answer["choice"] == "opt_254"
     assert len(answer["probabilities"]) == 255

@@ -664,24 +664,22 @@ def test_pytorch_decoder_two_way_kv_invariant_probe_and_4096_fallback() -> None:
         backend._verify_two_way_probe()
 
 
-def test_catalog_keeps_v1_1_lightning_one_way_and_wires_spec_two_way_for_upgrade(
+def test_catalog_enables_v2_0_6_lightning_two_way_and_honors_explicit_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     lightning = create_backend("lightning")
     assert isinstance(lightning, DecisionMLXBackend)
-    assert lightning.two_way is False
-
-    # Simulate Issue #50 enabling two_way=True in MODEL_SPECS["lightning"].
-    patched_spec = {**MODEL_SPECS["lightning"], "two_way": True}
-    monkeypatch.setitem(MODEL_SPECS, "lightning", patched_spec)
+    assert lightning.two_way is True
+    assert lightning.prompt_format == "cygnet-trimmed-v2"
     assert backend_options("lightning")["two_way"] is True
-
-    upgraded = create_backend("lightning")
-    assert isinstance(upgraded, DecisionMLXBackend)
-    assert upgraded.two_way is True
+    assert backend_options("lightning")["prompt_format"] == "cygnet-trimmed-v2"
 
     explicit_override = create_backend("lightning", two_way=False)
     assert explicit_override.two_way is False
+
+    patched_spec = {**MODEL_SPECS["lightning"], "two_way": False}
+    monkeypatch.setitem(MODEL_SPECS, "lightning", patched_spec)
+    assert create_backend("lightning").two_way is False
 
     with pytest.raises(BackendError, match="two_way must be a boolean"):
         create_backend("decoder", two_way="yes")  # type: ignore[arg-type]

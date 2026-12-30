@@ -285,6 +285,87 @@ def test_calibration_refuses_test_only_data(tmp_path, capsys):
     assert not output.exists()
 
 
+def test_calibration_includes_boolean_verification_and_optional_train_never_test(tmp_path, capsys):
+    rows = [
+        {
+            "id": "train-choice",
+            "group_id": "g-train",
+            "split": "train",
+            "family": "objective",
+            "kind": "choice",
+            "state": "billing invoice",
+            "question": "Team?",
+            "choices": ["billing", "technical"],
+            "target": "billing",
+        },
+        {
+            "id": "cal-bool",
+            "group_id": "g-cal",
+            "split": "calibration",
+            "family": "verification",
+            "kind": "boolean",
+            "state": "billing invoice",
+            "question": "Is the statement supported?",
+            "statement": "billing invoice",
+            "choices": ["yes", "no"],
+            "target": "yes",
+        },
+        {
+            "id": "test-choice",
+            "group_id": "g-test",
+            "split": "test",
+            "family": "objective",
+            "kind": "choice",
+            "state": "billing invoice",
+            "question": "Team?",
+            "choices": ["billing", "technical"],
+            "target": "billing",
+        },
+    ]
+    dataset = tmp_path / "data.jsonl"
+    dataset.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+    out_default = tmp_path / "default.json"
+    assert (
+        main(
+            [
+                "calibrate",
+                "--model",
+                "demo",
+                "--dataset",
+                str(dataset),
+                "--output",
+                str(out_default),
+                "--no-validation",
+            ]
+        )
+        == 0
+    )
+    rep_default = json.loads(capsys.readouterr().out)
+    assert rep_default["examples"] == 1
+    assert rep_default["fitted_splits"] == ["calibration"]
+
+    out_with_train = tmp_path / "with_train.json"
+    assert (
+        main(
+            [
+                "calibrate",
+                "--model",
+                "demo",
+                "--include-train",
+                "--dataset",
+                str(dataset),
+                "--output",
+                str(out_with_train),
+                "--no-validation",
+            ]
+        )
+        == 0
+    )
+    rep_train = json.loads(capsys.readouterr().out)
+    assert rep_train["examples"] == 2
+    assert rep_train["fitted_splits"] == ["calibration", "train"]
+
+
 def test_demo_benchmark_writes_report(tmp_path, capsys):
     output = tmp_path / "demo"
     assert (

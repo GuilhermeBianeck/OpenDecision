@@ -21,26 +21,39 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from opendecision.backends.decoder import WIDE_LABELS
+from opendecision.backends.decoder import (
+    DECISION_ASK_V2 as ASK_V2,
+)
+from opendecision.backends.decoder import (
+    DECISION_NO_UNKNOWN as NO_UNKNOWN,
+)
+from opendecision.backends.decoder import (
+    DECISION_PREFILL as PREFILL,
+)
+from opendecision.backends.decoder import (
+    DECISION_PROMPT_FORMATS as PROMPT_FORMATS,
+)
+from opendecision.backends.decoder import (
+    DECISION_STATEMENT_OPTIONS_V1 as STATEMENT_OPTIONS,
+)
+from opendecision.backends.decoder import (
+    DECISION_STATEMENT_OPTIONS_V2 as STATEMENT_OPTIONS_V2,
+)
+from opendecision.backends.decoder import (
+    DECISION_SYSTEM_V1 as SYSTEM,
+)
+from opendecision.backends.decoder import (
+    DECISION_SYSTEM_V2 as SYSTEM_V2,
+)
+from opendecision.backends.decoder import (
+    WIDE_LABELS,
+    decision_candidate_texts,
+    decision_request_state_text,
+    decision_statement_spec,
+)
 from opendecision.backends.mlx_decoder import MLXDecoderBackend
 from opendecision.errors import BackendError
 
-SYSTEM = (
-    "You are a decision engine. You read a record and answer one question about it by "
-    "choosing exactly one option. Reply with a single letter."
-)
-SYSTEM_V2 = (
-    "You are a calibration engine: given a state, a question and lettered options, "
-    "reply with exactly one option letter (no prose, words, punctuation, or explanation)."
-)
-ASK_V2 = "Answer with exactly one letter:"
-PREFILL = ""
-STATEMENT_OPTIONS = ("true: the statement holds", "false: it does not")
-STATEMENT_OPTIONS_V2 = ("the statement holds", "it does not")
-PROMPT_FORMATS = ("record-question-options-v1", "cygnet-trimmed-v2")
-# The statement contract has no "unknown" answer; this keeps the triple finite
-# while giving it no probability mass.
-NO_UNKNOWN = -1e4
 # Unlike a general 2B model, this checkpoint uses long states: on the public
 # benchmark an 8,192-token context answers 204 of 231 items against 197 at
 # 2,048, at a measured 4.46 GB peak.
@@ -79,15 +92,11 @@ class DecisionPrompt:
         lines = [f"{pool[i]}) {option}" for i, option in enumerate(options)]
         return f"question: {question}\noptions:\n" + "\n".join(lines)
 
+    def _request_state_text(self, request: Any) -> str:
+        return decision_request_state_text(request, self.prompt_format)
+
     def _candidates(self, request: Any) -> list[str]:
-        if self.prompt_format == "cygnet-trimmed-v2":
-            return list(request.candidate_texts)
-        # v1 trained on "name: description" lines; a bare option repeats its name.
-        texts = []
-        for choice, text in zip(request.choices, request.candidate_texts):
-            label = choice if isinstance(choice, str) else choice.label
-            texts.append(text if text != label else f"{label}: {label}")
-        return texts
+        return decision_candidate_texts(request, self.prompt_format)
 
     @staticmethod
     def _prompt_text(
@@ -125,22 +134,24 @@ class DecisionPrompt:
         with self._lock:
             self.load()
             self._truncated_states = 0
-            statement_options = list(self._statement_options)
             results: list[list[float] | None] = [None] * len(requests)
             for state_text, indexes in self._grouped(
-                [self._escape(r.state_text) for r in requests]
+                [self._escape(self._request_state_text(r)) for r in requests]
             ).items():
-                suffixes = [
-                    self._question_text(self._escape(requests[index].statement), statement_options)
+                specs = [
+                    decision_statement_spec(requests[index], self.prompt_format, self._escape)
                     for index in indexes
                 ]
-                self._active_counts = [len(statement_options)] * len(suffixes)
+                suffixes = [self._question_text(q, opts) for q, opts, _ in specs]
+                self._active_counts = [len(opts) for _, opts, _ in specs]
                 try:
                     rows = self._guard(lambda: self._run_group(state_text, suffixes))
                 finally:
                     self._active_counts = None
-                for index, row in zip(indexes, rows):
-                    results[index] = [row[0], NO_UNKNOWN, row[1]]
+                for index, row, (_, _, true_first) in zip(indexes, rows, specs):
+                    results[index] = (
+                        [row[0], NO_UNKNOWN, row[1]] if true_first else [row[1], NO_UNKNOWN, row[0]]
+                    )
             self._warn_truncation("statements")
             rows = [row for row in results if row is not None]
             if len(rows) != len(requests) or not all(
@@ -167,6 +178,7 @@ class DecisionMLXBackend(DecisionPrompt, MLXDecoderBackend):
         super().__init__(
             max_length=DEFAULT_MAX_LENGTH if max_length is None else max_length,
             two_way=two_way,
+            prompt_format=prompt_format,
             **kwargs,
         )
 

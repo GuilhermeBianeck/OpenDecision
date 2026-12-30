@@ -20,7 +20,11 @@ from typing import Any
 
 from opendecision.backends.catalog import MODEL_SPECS
 from opendecision.backends.decision_mlx import NO_UNKNOWN, DecisionMLXBackend
-from opendecision.backends.decoder import aggregate_group_logprobs, build_label_readout
+from opendecision.backends.decoder import (
+    aggregate_group_logprobs,
+    build_label_readout,
+    decision_statement_spec,
+)
 from opendecision.backends.escaping import escape_control_tokens
 from opendecision.errors import BackendError
 from opendecision.images import decode_data_uri
@@ -161,7 +165,7 @@ class VisionDecisionBackend(DecisionMLXBackend):
             return self._guard(
                 lambda: [
                     self._score(
-                        self._escape(r.state_text),
+                        self._escape(self._request_state_text(r)),
                         self._question_text(
                             self._escape(r.question),
                             [self._escape(c) for c in self._candidates(r)],
@@ -178,19 +182,22 @@ class VisionDecisionBackend(DecisionMLXBackend):
             return []
         with self._lock:
             self.load()
-            statement_options = list(self._statement_options)
+            specs = [decision_statement_spec(r, self.prompt_format, self._escape) for r in requests]
             rows = self._guard(
                 lambda: [
                     self._score(
-                        self._escape(r.state_text),
-                        self._question_text(self._escape(r.statement), statement_options),
+                        self._escape(self._request_state_text(r)),
+                        self._question_text(safe_q, safe_opts),
                         r.images,
-                        len(statement_options),
+                        len(safe_opts),
                     )
-                    for r in requests
+                    for r, (safe_q, safe_opts, _) in zip(requests, specs)
                 ]
             )
-            return [[row[0], NO_UNKNOWN, row[1]] for row in rows]
+            return [
+                [row[0], NO_UNKNOWN, row[1]] if true_first else [row[1], NO_UNKNOWN, row[0]]
+                for row, (_, _, true_first) in zip(rows, specs)
+            ]
 
     def locate(
         self, state: str, target: str, image: str

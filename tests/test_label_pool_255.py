@@ -148,6 +148,7 @@ def _find_cached_tokenizer_json(repo_dir_name: str) -> Path | None:
 @pytest.mark.parametrize(
     ("repo_dir", "expect_255_empty", "expect_255_space", "expect_v206_ids"),
     [
+        ("models--Ggabc--h2o-lightning-4b-v2.0.6-mlx-4bit", True, True, True),
         ("models--netprojects--h2o-lightning-4b-mlx-q4", True, True, True),
         ("models--mlx-community--Qwen3.5-2B-4bit", True, True, True),
         ("models--mlx-community--Qwen3.5-4B-4bit", True, True, True),
@@ -394,12 +395,13 @@ def test_mlx_and_vision_backends_k255_single_pass_surface_variant_logsumexp(
 
     mlx_passes = 0
 
-    def fake_last_logits(_ids: list[int], _cache: object) -> _FakeArray:
+    def fake_last_logits(_ids: list[int], _cache: object = None) -> _FakeArray:
         nonlocal mlx_passes
         mlx_passes += 1
         return _FakeArray(vocab_logits)
 
     monkeypatch.setattr(mlx_backend, "_last_logits", fake_last_logits)
+    monkeypatch.setattr(mlx_backend, "_two_way_last_logits", fake_last_logits)
     choices_255 = [f"opt_{i:03d}" for i in range(255)]
     mlx_res = DecisionModel(backend=mlx_backend, calibration=False).choose(
         state="incident telemetry",

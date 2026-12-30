@@ -6,7 +6,7 @@ import json
 import math
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from .images import MAX_IMAGES, validate_images
 
@@ -221,8 +221,10 @@ class StatementRequest(PublicModel):
     abstain_threshold: Probability | None = None
     margin_threshold: Probability | None = None
     unsupported_threshold: Probability | None = None
+    _noul_options: tuple[str, tuple[tuple[bool, str], ...]] | None = PrivateAttr(default=None)
     # Base64 data URIs, read by vision backends; see opendecision.images.
     images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
+    _noul_options: tuple[str, tuple[tuple[bool, str], ...]] | None = PrivateAttr(default=None)
 
     _validate_images = field_validator("images")(classmethod(lambda cls, v: validate_images(v)))
 
@@ -430,6 +432,7 @@ class BooleanQuestion(PublicModel):
     abstain_threshold: Probability | None = None
     margin_threshold: Probability | None = None
     unsupported_threshold: Probability | None = None
+    _noul_options: tuple[str, tuple[tuple[bool, str], ...]] | None = PrivateAttr(default=None)
 
     @field_validator("statement")
     @classmethod

@@ -37,20 +37,30 @@ The same backend with `--max-length 8192`, so that no hard-tier state is
 truncated, scores 137 / 231 (59.3 %): hard drops to 39 / 111 and its p50 rises
 to 799 ms. Truncation is not what limits the hard tier.
 
-`lightning`, the decision-trained 4B backend and the Apple-silicon default, at
-its default 8,192-token context and without a calibration profile:
+`lightning` (`Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit`, `v2.0.6`), the
+decision-trained 4B backend and the Apple-silicon default (`two_way=True`,
+`cygnet-trimmed-v2`), at its default 8,192-token context and without a
+calibration profile:
 
 | Tier | Correct | Accuracy | Chance-corrected | ECE | p50 | p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| original | 72 / 72 | 100 % | 100 % | 0.135 | 154 ms | 167 ms |
-| easy | 48 / 48 | 100 % | 100 % | 0.087 | 150 ms | 161 ms |
-| hard | 84 / 111 | 75.7 % | 63.4 % | 0.107 | 508 ms | 2,756 ms |
-| **all** | **204 / 231** | **88.3 %** | 82.9 % | 0.105 | 166 ms | 2,082 ms |
+| original | 71 / 72 | 98.6 % | 98.0 % | 0.098 | 83 ms | 109 ms |
+| easy | 48 / 48 | 100 % | 100 % | 0.086 | 82 ms | 104 ms |
+| hard | 89 / 111 | 80.2 % | 70.1 % | 0.093 | 414 ms | 2,761 ms |
+| **all** | **208 / 231** | **90.0 %** | **85.4 %** | 0.093 | 109 ms | 2,089 ms |
 
-At 2,048 tokens it scores 197 / 231 (hard 77 / 111): unlike `qwen35`, it uses
-the rest of a long state, which is why its default context is 8,192 tokens.
-Peak memory was 4.46 GB and free memory on the 16 GB machine never fell below
-46 % during the run.
+One-way causal ablation on the same `v2.0.6` checkpoint (`two_way=False`,
+`cygnet-trimmed-v2`, [`benchmarks/reports/public/lightning-one-way.json`](../benchmarks/reports/public/lightning-one-way.json)):
+
+| Tier | Two-way (`default`) | One-way (`two_way=False`) | Two-way Δ |
+| --- | ---: | ---: | ---: |
+| original | 71 / 72 (98.6 %) | 68 / 72 (94.4 %) | +3 (+4.2 pp) |
+| easy | 48 / 48 (100.0 %) | 48 / 48 (100.0 %) | 0 (0.0 pp) |
+| hard | 89 / 111 (80.2 %) | 85 / 111 (76.6 %) | +4 (+3.6 pp) |
+| **all** | **208 / 231 (90.0 %)** | **201 / 231 (87.0 %)** | **+7 (+3.0 pp)** |
+
+Peak Metal memory at `4,096` tokens (two-way) was `4.21 GB` (`4.12 GB` at
+`8,192` tokens), well within the `4.50 GB` budget on a 16 GB Apple-silicon Mac.
 
 ## Reading the result
 
@@ -62,9 +72,11 @@ Peak memory was 4.46 GB and free memory on the 16 GB machine never fell below
   pass does not do this arithmetic and rule-chaining.
 - Giving it the whole state does not help, so the remedy is a stronger
   decision-trained checkpoint, not a longer context.
-- `lightning` is that checkpoint. It clears milestone M3's bar of 85 % on these
-  231 items with 88.3 %, answers 63 % of the hard tier above chance where
-  `qwen35` answers 5 %, and keeps a warm median under 250 ms.
+- `lightning` (`v2.0.6`) is that checkpoint. It clears the 89.2 % (`206 / 231`)
+  upgrade bar with **90.0 % (`208 / 231`)**, answers **70.1 %** of the hard
+  tier above chance where `qwen35` answers 5 %, gains **+7 items** (`208` vs
+  `201`) from two-way full attention over causal reading, and keeps a warm
+  median of `109 ms`.
 
 A partial run of `qwen35_4b` (56 / 72, 48 / 48 and 38 of the first 87 hard
 items) was stopped when the MLX buffer cache grew past what a 16 GB machine
@@ -97,10 +109,12 @@ or `logits_to_keep=1`) is projected to vocabulary logits.
   - `qwen35` (`mlx-community/Qwen3.5-2B-4bit`): startup probe `38.2 ms` cold
     (`22.5 ms` warm, `max |Δlogit| = 3.84`), `2.17 GB` peak Metal memory at
     `4,096` tokens.
-  - `lightning` (`netprojects/h2o-lightning-4b-mlx-q4`, `v1.1`): startup probe
-    `114.3 ms` cold (`48.2 ms` warm, `max |Δlogit| = 1.25`), `4.20 GB` peak
-    Metal memory at `4,096` tokens (within the `4.50 GB` budget).
-- **Checkpoint alignment:** the pinned `lightning` `v1.1` Q4 checkpoint above
-  was trained one-way and keeps `two_way=False` by default; H2O-Lightning 4B
-  `v2.0.6` was trained two-way and enables `two_way=True` through
-  `MODEL_SPECS["lightning"]["two_way"]` alongside its `v2.0.6` 231-item table.
+  - `lightning` (`Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit`, `v2.0.6`): startup
+    probe `73.3 ms` cold (`49.1 ms` warm, `max |Δlogit| = 1.08`), `4.21 GB`
+    peak Metal memory at `4,096` tokens (`4.12 GB` at `8,192` tokens, within
+    the `4.50 GB` budget).
+- **Checkpoint alignment:** H2O-Lightning 4B `v2.0.6` was trained two-way under
+  the Cygnet trimmed contract (`cygnet-trimmed-v2`) and enables `two_way=True`
+  by default through `MODEL_SPECS["lightning"]["two_way"]`, lifting accuracy on
+  the 231 public items from `201 / 231` (`87.0 %`, one-way) to `208 / 231`
+  (`90.0 %`, two-way).

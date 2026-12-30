@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from opendecision import DecisionModel
+from opendecision.backends.catalog import MODEL_SPECS
 from opendecision.backends.decision_mlx import (
+    ASK_V2,
     NO_UNKNOWN,
     PREFILL,
+    STATEMENT_OPTIONS,
     STATEMENT_OPTIONS_V2,
+    SYSTEM_V2,
     DecisionMLXBackend,
 )
 from opendecision.errors import BackendError
 from opendecision.registry import create_backend
-from opendecision.schemas import ChoiceOption, DecisionRequest, StatementRequest
+from opendecision.schemas import ChoiceOption, DecisionRequest, ScoreRequest, StatementRequest
 
 
 class Characters:
@@ -28,14 +34,14 @@ class Characters:
 
 @pytest.fixture
 def backend():
-    value = create_backend("lightning")
+    value = create_backend("lightning", prompt_format="record-question-options-v1")
     assert isinstance(value, DecisionMLXBackend)
     value._tokenizer = Characters()
     return value
 
 
 def test_the_alias_and_catalog_entry_resolve():
-    assert create_backend("h2o").model_id == "netprojects/h2o-lightning-4b-mlx-q4"
+    assert create_backend("h2o").model_id == MODEL_SPECS["lightning"]["model_id"]
 
 
 def test_options_follow_the_training_layout(backend):
@@ -71,29 +77,118 @@ def test_labels_use_empty_prefix_and_empty_prefill():
 
 
 def test_cygnet_trimmed_v2_prompt_contract():
+    assert hashlib.sha256(SYSTEM_V2.encode("utf-8")).hexdigest()[:12] == "b9dc99c97a06"
     v2 = create_backend("lightning", prompt_format="cygnet-trimmed-v2")
     assert isinstance(v2, DecisionMLXBackend)
     v2._tokenizer = Characters()
     request = DecisionRequest(
-        state="s",
+        state={"ticket": "dup charge", "orders": 0},
         question="Which team?",
-        choices=["sales", ChoiceOption(label="billing", description="charges and refunds")],
+        choices=[
+            "sales",
+            ChoiceOption(label="billing", description="charges and refunds"),
+            ChoiceOption(label="other", description=None),
+            ChoiceOption(
+                label="fraud",
+                description="stolen cards",
+                not_for="billing errors",
+                examples=["unauthorized purchase"],
+            ),
+        ],
     )
+    assert v2._request_state_text(request) == '{"ticket":"dup charge","orders":0}'
     options = v2._candidates(request)
-    assert options == ["sales", "billing: charges and refunds"]
-    q_text = v2._question_text("Which team?", options)
-    assert q_text == (
-        "Which team?\n\nA. sales\nB. billing: charges and refunds\n\n"
-        "Answer with exactly one letter:"
+    assert options == [
+        "sales",
+        "charges and refunds",
+        "other",
+        "stolen cards. Not for: billing errors. Examples: unauthorized purchase",
+    ]
+    q_text = v2._question_text("Which team?", options[:2])
+    assert q_text == (f"Which team?\n\nA. sales\nB. charges and refunds\n\n{ASK_V2}")
+    prompt = "".join(map(chr, v2._prompt_ids(v2._request_state_text(request), q_text)))
+    assert prompt == (
+        f"<|im_start|>system\n{SYSTEM_V2}<|im_end|>\n"
+        f'<|im_start|>user\n{{"ticket":"dup charge","orders":0}}\n\n{q_text}<|im_end|>\n'
+        f"<|im_start|>assistant\n<think>\n\n</think>\n\n{PREFILL}"
     )
-    prompt = "".join(map(chr, v2._prompt_ids("the record", q_text)))
-    assert prompt.startswith("<|im_start|>system\nYou are a calibration engine:")
-    assert f"<|im_start|>user\nthe record\n\n{q_text}<|im_end|>\n" in prompt
-    assert prompt.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
     assert v2.metadata["prompt_format"] == "cygnet-trimmed-v2"
     assert v2.metadata["statement_options"] == list(STATEMENT_OPTIONS_V2)
     with pytest.raises(BackendError, match="prompt_format"):
         create_backend("lightning", prompt_format="unknown-v3")
+
+
+def test_cygnet_trimmed_v2_statements_and_score_rubrics(monkeypatch):
+    v2 = create_backend("lightning", prompt_format="cygnet-trimmed-v2")
+    assert isinstance(v2, DecisionMLXBackend)
+    v2._tokenizer = Characters()
+    monkeypatch.setattr(v2, "load", lambda: None)
+
+    seen_calls: list[tuple[str, list[str]]] = []
+
+    def run_group(state_text, suffixes):
+        seen_calls.append((state_text, list(suffixes)))
+        # Give option A -2.5 and option B -0.1 so polarity swap on false-first noul is tested
+        return [[-2.5, -0.1] + [-5.0] * max(0, len(s.splitlines()) - 4) for s in suffixes]
+
+    monkeypatch.setattr(v2, "_run_group", run_group)
+    engine = DecisionModel(backend=v2, calibration=False)
+
+    # 1) Direct boolean statement uses ("the statement holds", "it does not") with true at A:
+    b_res = engine.boolean(state={"paid": False}, question="The invoice is paid.")
+    assert seen_calls[-1] == (
+        '{"paid":false}',
+        [f"The invoice is paid.\n\nA. the statement holds\nB. it does not\n\n{ASK_V2}"],
+    )
+    assert b_res.value is False and b_res.probability < 0.1
+
+    # 2) /v1/systemone noul with {"false": ..., "true": ...} preserves option texts & polarity:
+    s1 = engine.systemone(
+        {
+            "state": {"policy": "receipt required"},
+            "model": "lightning",
+            "questions": {
+                "perm": {
+                    "type": "noul",
+                    "instructions": "Is the refund permitted?",
+                    "criteria": {
+                        "false": "A condition is missing.",
+                        "true": "Every condition is met.",
+                    },
+                },
+                "urg": {
+                    "type": "score",
+                    "instructions": "How urgent?",
+                    "criteria": ["Low", "Medium", "High"],
+                },
+            },
+        }
+    )
+    # Option B was "true" and received -0.1 vs -2.5 on option A ("false"), so noul > 0.9!
+    assert s1.answers["perm"].noul > 0.9
+    assert seen_calls[-1] == (
+        '{"policy":"receipt required"}',
+        [
+            "Is the refund permitted?\n\nA. A condition is missing.\n"
+            f"B. Every condition is met.\n\n{ASK_V2}"
+        ],
+    )
+    assert seen_calls[-2] == (
+        '{"policy":"receipt required"}',
+        [f"How urgent?\n\nA. Low\nB. Medium\nC. High\n\n{ASK_V2}"],
+    )
+    # Also verify direct ScoreRequest:
+    sc = engine.score_batch(
+        [ScoreRequest(state="plain record", question="Severity?", levels=["Minor", "Major"])]
+    )[0]
+    assert sc.legend == {"0": "Minor", "1": "Major"}
+    assert seen_calls[-1] == (
+        "plain record",
+        [f"Severity?\n\nA. Minor\nB. Major\n\n{ASK_V2}"],
+    )
+    # Legacy v1 metadata check:
+    v1 = create_backend("lightning", prompt_format="record-question-options-v1")
+    assert v1.metadata["statement_options"] == list(STATEMENT_OPTIONS)
 
 
 def test_statements_are_true_or_false_questions(backend, monkeypatch):
@@ -251,3 +346,234 @@ def test_vision_score_rejects_prompt_expanded_past_max_length(monkeypatch):
     with pytest.raises(BackendError, match=r"expanded to 500 tokens.*max_length=400"):
         backend._score("s", "q", ["stub-image"], 2)
     assert calls == []
+
+
+TOKENIZER_CONTRACT_SHA256 = "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42"
+TOKENIZER_CONTRACT_24_PROBES: tuple[tuple[str, list[int]], ...] = (
+    ("The weather is nice today, isn't it?", [760, 8831, 369, 6217, 3242, 11, 4290, 914, 424, 30]),
+    ("Résumé naïve café: déjà vu.", [81911, 168699, 91603, 571, 50203, 25, 44311, 31441, 13]),
+    (
+        "def f(x):\n    return x ** 2  # square",
+        [727, 281, 2007, 1590, 198, 262, 460, 830, 2972, 220, 17, 220, 653, 9057],
+    ),
+    (
+        "Revenue rose 12.5% to $3,401m in Q3 2026.",
+        [
+            94721,
+            15537,
+            220,
+            16,
+            17,
+            13,
+            20,
+            4,
+            310,
+            393,
+            18,
+            11,
+            19,
+            15,
+            16,
+            76,
+            303,
+            1167,
+            18,
+            220,
+            17,
+            15,
+            17,
+            21,
+            13,
+        ],
+    ),
+    ("今天天气很好，我们去公园吧。", [97375, 101618, 98692, 3709, 116450, 99192, 97198, 1710]),
+    ("東京は今日とても暑いです。", [115197, 14876, 101621, 155328, 98773, 160806, 1710]),
+    ("오늘 날씨가 정말 좋네요.", [215779, 155274, 203823, 175041, 149846, 173616, 13]),
+    ("Сегодня очень хорошая погода.", [18727, 153474, 170163, 213573, 240777, 13]),
+    (
+        "Η σημερινή μέρα είναι όμορφη.",
+        [158752, 152831, 219029, 70450, 152446, 148513, 170612, 149670, 150326, 36820, 195528, 13],
+    ),
+    ("การเมืองในปัจจุบัน", [200828, 198664]),
+    (
+        "ประเทศไทยมีประชากรประมาณ 70 ล้านคน",
+        [156150, 148450, 237971, 159673, 220, 22, 15, 155639, 148731],
+    ),
+    (
+        "आज मौसम बहुत अच्छा है।",
+        [154848, 149106, 192958, 75681, 84237, 199638, 212296, 23121, 170046, 154845],
+    ),
+    (
+        "पाठ (फ़ॉर्मैटिंग खो गई)",
+        [
+            160805,
+            151356,
+            318,
+            151323,
+            150502,
+            154893,
+            194432,
+            148978,
+            148681,
+            184219,
+            152361,
+            52743,
+            188681,
+            8,
+        ],
+    ),
+    (
+        "இன்று வானிலை மிகவும் நன்றாக உள்ளது.",
+        [
+            168987,
+            164570,
+            150360,
+            161459,
+            161552,
+            149115,
+            151063,
+            156439,
+            215019,
+            151714,
+            152802,
+            155936,
+            209529,
+            155391,
+            13,
+        ],
+    ),
+    (
+        "எனது பகுதியில் உள்ள கேபிள்",
+        [
+            169011,
+            148807,
+            155391,
+            149890,
+            216113,
+            216533,
+            153527,
+            209529,
+            241778,
+            149174,
+            87485,
+            150390,
+        ],
+    ),
+    (
+        "గూఢాచారి మంచి మూవీ ఏనా",
+        [
+            152069,
+            158836,
+            30275,
+            95,
+            148846,
+            150885,
+            233458,
+            152601,
+            235935,
+            152601,
+            158836,
+            152051,
+            154881,
+            225423,
+            149361,
+            148846,
+        ],
+    ),
+    (
+        "ఈ రోజు వాతావరణం చాలా బాగుంది.",
+        [
+            169483,
+            162449,
+            150515,
+            169083,
+            148847,
+            155751,
+            148846,
+            150212,
+            148846,
+            152051,
+            149258,
+            169349,
+            149262,
+            156191,
+            180279,
+            148846,
+            183829,
+            148846,
+            220052,
+            178183,
+            13,
+        ],
+    ),
+    (
+        "আজ আবহাওয়া খুব ভালো।",
+        [168955, 149757, 227054, 151318, 39947, 195607, 175340, 214489, 234643, 148885, 154845],
+    ),
+    ("مرحبا بكم في المدينة", [148739, 28850, 150027, 26942, 149828, 74631, 176424]),
+    (
+        "كان مؤرخاً ورئيس قضاة في إحدى مقاطعات",
+        [
+            149672,
+            149910,
+            162659,
+            149798,
+            210011,
+            75045,
+            151177,
+            25046,
+            74631,
+            187649,
+            166432,
+            151481,
+        ],
+    ),
+    (
+        "שלום עולם, מה שלומך?",
+        [209565, 173924, 150581, 194176, 11, 174093, 151009, 159952, 150226, 30],
+    ),
+    ("Hôm nay trời rất đẹp.", [39, 91107, 170074, 171287, 169937, 170159, 13]),
+    (
+        "Emoji 👍🏽 and flags 🇩🇪 ok",
+        [89535, 59720, 235, 9008, 237, 121, 321, 7789, 10838, 229, 102, 9008, 229, 103, 5226],
+    ),
+    (
+        '{"utterance":"การเมืองในปัจจุบัน","task":"Voice assistant request"}',
+        [4754, 6013, 663, 3147, 200828, 198664, 2129, 7945, 3147, 49445, 17313, 1622, 8934],
+    ),
+)
+
+
+def test_cached_lightning_tokenizer_matches_24_probe_v206_contract():
+    transformers = pytest.importorskip("transformers")
+    hf_hub = pytest.importorskip("huggingface_hub")
+
+    spec = MODEL_SPECS["lightning"]
+    try:
+        snap_dir = Path(
+            hf_hub.snapshot_download(
+                repo_id=spec["model_id"],
+                revision=spec["revision"],
+                local_files_only=True,
+                allow_patterns=["tokenizer*", "vocab.json", "merges.txt", "chat_template.jinja"],
+            )
+        )
+    except Exception:
+        pytest.skip(f"Cached lightning snapshot ({spec['model_id']}) is not available locally")
+
+    tok_json = snap_dir / "tokenizer.json"
+    if not tok_json.is_file():
+        pytest.skip("Cached lightning snapshot does not contain tokenizer.json yet")
+
+    if spec["model_id"] == "Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit":
+        assert hashlib.sha256(tok_json.read_bytes()).hexdigest() == TOKENIZER_CONTRACT_SHA256
+
+    tok = transformers.AutoTokenizer.from_pretrained(
+        str(snap_dir),
+        local_files_only=True,
+        trust_remote_code=False,
+    )
+    assert len(TOKENIZER_CONTRACT_24_PROBES) == 24
+    for text, expected_ids in TOKENIZER_CONTRACT_24_PROBES:
+        got = list(tok.encode(text, add_special_tokens=False))
+        assert got == expected_ids, f"Tokenizer contract mismatch for {text[:32]!r}"

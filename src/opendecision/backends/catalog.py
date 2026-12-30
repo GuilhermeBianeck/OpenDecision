@@ -105,33 +105,36 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
     },
     "lightning": {
         "name": "lightning",
-        "model_id": "netprojects/h2o-lightning-4b-mlx-q4",
-        "revision": "2bda86b6f1ecbb5e6055f9fe8986f2a6e06849e4",
+        "model_id": "Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit",
+        "revision": "bc1df1f5d81834489f2c6ff1dc6cd2c02412d702",
         "family": "decision-mlx",
         "license": "Apache-2.0",
         "parameters": 4_000_000_000,
-        "weights_bytes": 3_034_299_183,
-        # Peak measured on the longest public benchmark states at an 8,192-token context.
-        "memory_bytes": 4_460_000_000,
-        # The checkpoint supports 262,144 tokens. 16,384 peaks at 4.09 GB; 32,768
+        "weights_bytes": 3_034_301_568,
+        # Peak Metal memory measured on 4,096-token two-way and 8,192-token prefill prompts.
+        "memory_bytes": 4_210_000_000,
+        # The checkpoint supports 262,144 tokens. 16,384 peaks at ~4.2 GB; 32,768
         # left less free memory than a 16 GB desktop session should give up.
         "context_limit": 16384,
+        "two_way": True,
+        "prompt_format": "cygnet-trimmed-v2",
         "description": (
-            "H2O-Lightning 4B, a decision-trained Qwen3.5 4B, MLX affine Q4; "
-            "scored with its training prompt."
+            "H2O-Lightning 4B v2.0.6, a decision-trained Qwen3.5 4B, MLX affine Q4; "
+            "scored two-way under its Cygnet v2 training prompt."
         ),
     },
     "lightning_vision": {
         "name": "lightning_vision",
-        "model_id": "netprojects/h2o-lightning-4b-mlx-q4",
-        "revision": "2bda86b6f1ecbb5e6055f9fe8986f2a6e06849e4",
+        "model_id": "Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit",
+        "revision": "bc1df1f5d81834489f2c6ff1dc6cd2c02412d702",
         "family": "decision-vlm",
         "license": "Apache-2.0",
         "parameters": 4_000_000_000,
-        "weights_bytes": 3_034_299_183,
+        "weights_bytes": 3_034_301_568,
         # Peak measured scoring four questions per image on the image probe.
         "memory_bytes": 4_020_000_000,
         "context_limit": 16384,
+        "prompt_format": "cygnet-trimmed-v2",
         "description": (
             "lightning with its vision tower, through mlx-vlm: images in the state; experimental."
         ),

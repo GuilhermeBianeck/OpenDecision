@@ -764,6 +764,7 @@ def test_warm_16k_token_state_escaping_latency_is_sub_millisecond() -> None:
 @pytest.mark.parametrize(
     "repo_dir",
     [
+        "models--Ggabc--h2o-lightning-4b-v2.0.6-mlx-4bit",
         "models--netprojects--h2o-lightning-4b-mlx-q4",
         "models--mlx-community--Qwen3.5-2B-4bit",
         "models--Qwen--Qwen3-0.6B",

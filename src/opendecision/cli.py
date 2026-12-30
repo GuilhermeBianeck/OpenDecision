@@ -195,6 +195,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip scoring the validation split; the report then shows no held-out effect",
     )
+    calibrate.add_argument(
+        "--include-train",
+        action="store_true",
+        help=(
+            "Include the non-test train split alongside calibration when fitting "
+            "pretrained zero-shot checkpoints"
+        ),
+    )
     return parser
 
 
@@ -379,28 +387,72 @@ def _consistency(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _calibration_rows(engine: Any, cases: list[Any]) -> tuple[list[list[float]], list[int]]:
-    """Score labeled choice cases in batches and return raw score rows with label indexes."""
-    from opendecision.schemas import DecisionRequest
+    """Score labeled choice and boolean cases in batches and return raw score rows with labels."""
+    from opendecision.schemas import DecisionRequest, StatementRequest
 
-    scores, targets = [], []
-    for offset in range(0, len(cases), 32):
-        chunk = cases[offset : offset + 32]
+    ordered: list[tuple[list[float], int] | None] = [None] * len(cases)
+    choice_indexes = [i for i, case in enumerate(cases) if case.kind == "choice"]
+    boolean_indexes = [i for i, case in enumerate(cases) if case.kind == "boolean"]
+
+    for offset in range(0, len(choice_indexes), 32):
+        chunk_idx = choice_indexes[offset : offset + 32]
         results = engine.choose_batch(
             [
                 DecisionRequest(
-                    state=case.state,
-                    question=case.question,
-                    choices=case.choices,
+                    state=cases[i].state,
+                    question=cases[i].question,
+                    choices=cases[i].choices,
                     include_raw_scores=True,
                 )
-                for case in chunk
+                for i in chunk_idx
             ]
         )
-        for case, result in zip(chunk, results):
+        for i, result in zip(chunk_idx, results):
             if result.raw_scores is None:
                 raise ValueError("Backend did not expose scores required for calibration")
-            scores.append([result.raw_scores[choice] for choice in case.choices])
-            targets.append(case.choices.index(case.target))
+            case = cases[i]
+            ordered[i] = (
+                [result.raw_scores[choice] for choice in case.choices],
+                case.choices.index(case.target),
+            )
+
+    for offset in range(0, len(boolean_indexes), 32):
+        chunk_idx = boolean_indexes[offset : offset + 32]
+        if hasattr(engine.backend, "score_statements"):
+            raw_rows = engine.backend.score_statements(
+                [
+                    StatementRequest(state=cases[i].state, statement=cases[i].statement)
+                    for i in chunk_idx
+                ]
+            )
+            for i, row in zip(chunk_idx, raw_rows):
+                entailment, _, contradiction = row
+                ordered[i] = (
+                    [entailment, contradiction],
+                    0 if cases[i].target == "yes" else 1,
+                )
+        else:
+            results = engine.choose_batch(
+                [
+                    DecisionRequest(
+                        state=cases[i].state,
+                        question=cases[i].statement,
+                        choices=["yes", "no"],
+                        include_raw_scores=True,
+                    )
+                    for i in chunk_idx
+                ]
+            )
+            for i, result in zip(chunk_idx, results):
+                if result.raw_scores is None:
+                    raise ValueError("Backend did not expose scores required for calibration")
+                ordered[i] = (
+                    [result.raw_scores["yes"], result.raw_scores["no"]],
+                    0 if cases[i].target == "yes" else 1,
+                )
+
+    scores = [pair[0] for pair in ordered if pair is not None]
+    targets = [pair[1] for pair in ordered if pair is not None]
     return scores, targets
 
 
@@ -443,20 +495,24 @@ def _calibrate(args: argparse.Namespace) -> dict[str, Any]:
         )
     args.calibration = "none"  # fit raw scores, never on top of a shipped profile
 
-    # Calibration fits the candidate softmax; boolean statements and rubric levels
-    # are scored through different paths and are excluded until profiled separately.
-    def labeled(split: str) -> list[Any]:
+    # Calibration fits the candidate softmax across choice and boolean statement
+    # [entailment, contradiction] pairs, which DecisionModel transforms identically.
+    fit_splits = (
+        {"calibration", "train"} if getattr(args, "include_train", False) else {"calibration"}
+    )
+
+    def labeled(splits: set[str]) -> list[Any]:
         return [
             case
             for case in dataset
-            if case.split == split
-            and case.kind == "choice"
-            and case.family in {"objective", "agent_control", "robustness"}
+            if case.split in splits
+            and case.kind in {"choice", "boolean"}
+            and case.family in {"objective", "agent_control", "robustness", "verification"}
             and case.target is not None
         ]
 
     dataset = load_dataset(args.dataset)
-    cases = labeled("calibration")
+    cases = labeled(fit_splits)
     if not cases:
         raise ValueError("Dataset has no labeled objective examples in the calibration split")
     engine = _load_model(args)
@@ -481,10 +537,11 @@ def _calibrate(args: argparse.Namespace) -> dict[str, Any]:
         "output": str(args.output),
         "examples": len(cases),
         "split": "calibration",
+        "fitted_splits": sorted(fit_splits),
         "candidate_counts": dict(sorted(Counter(len(row) for row in scores).items())),
         "profile": profile.model_dump(mode="json"),
     }
-    validation = [] if args.no_validation else labeled("validation")
+    validation = [] if args.no_validation else labeled({"validation"})
     if validation:
         held_out_scores, held_out_targets = _calibration_rows(engine, validation)
         report["validation"] = _held_out_effect(profile, held_out_scores, held_out_targets)
