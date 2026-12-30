@@ -13,10 +13,14 @@ from typing import Any
 
 from opendecision.backends.catalog import MODEL_SPECS
 from opendecision.backends.decoder import (
+    DEFAULT_REREAD_MAX_TOKENS,
+    HEADER_READ_AGAIN,
     SYSTEM_PROMPT,
     TWO_WAY_MAX_TOKENS,
     TWO_WAY_PROBE_EPSILON,
     DecoderBackend,
+    _average_reread_logprobs,
+    _softmax_probs,
     aggregate_group_logprobs,
     build_label_readout,
 )
@@ -58,13 +62,22 @@ class MLXDecoderBackend(DecoderBackend):
         device: str = "auto",
         precision: str | None = None,
         two_way: bool = False,
+        reread_below: float | None = None,
+        reread_max_tokens: int | None = DEFAULT_REREAD_MAX_TOKENS,
         **kwargs: Any,
     ):
         if device not in {"auto", "mps"}:
             raise BackendError("MLX checkpoints require Apple silicon: device='auto' or 'mps'.")
         if precision not in {None, "q4"}:
             raise BackendError("Pinned MLX checkpoints use precision='q4'.")
-        super().__init__(device="mps", precision=None, two_way=two_way, **kwargs)
+        super().__init__(
+            device="mps",
+            precision=None,
+            two_way=two_way,
+            reread_below=reread_below,
+            reread_max_tokens=reread_max_tokens,
+            **kwargs,
+        )
         self.precision = "q4"
         self._mx: Any = None
         self._lm: Any = None
@@ -144,13 +157,16 @@ class MLXDecoderBackend(DecoderBackend):
         lines.extend(f"{self.labels[i]}. {option}" for i, option in enumerate(options))
         return "\n".join(lines) + "\nAnswer with the letter of the best option."
 
-    def _prompt_ids(self, state: str, question: str) -> list[int]:
+    def _prompt_ids(self, state: str, question: str, *, reread: bool = False) -> list[int]:
         safe_state = self._escape(state)
         safe_question = self._escape(question)
         messages = []
         if self.template != "short":
             messages.append({"role": "system", "content": SYSTEM_PROMPT})
-        messages.append({"role": "user", "content": f"Context:\n{safe_state}\n\n{safe_question}"})
+        user_content = f"Context:\n{safe_state}\n\n{safe_question}"
+        if reread:
+            user_content = f"{user_content}{HEADER_READ_AGAIN}{user_content}"
+        messages.append({"role": "user", "content": user_content})
         return list(
             self._tokenizer.apply_chat_template(
                 messages, tokenize=True, add_generation_prompt=True, enable_thinking=False
@@ -501,6 +517,9 @@ class MLXDecoderBackend(DecoderBackend):
     def _run_group(self, state_text: str, suffixes: list[str]) -> list[list[float]]:
         mx = self._mx
         prompts = self._fit_prompts(state_text, suffixes)
+        self._group_passes = [1] * len(prompts)
+        self._group_reread_tokens = [0] * len(prompts)
+        self._group_prompt_tokens = [len(prompt) for prompt in prompts]
         use_two_way = self.two_way and not getattr(self, "_share_prefix", False)
         one_way_indexes = [
             index
@@ -514,6 +533,7 @@ class MLXDecoderBackend(DecoderBackend):
             else 0
         )
         counts = self._active_counts
+        eligible = self._active_reread_eligible
         batched_logprobs: dict[int, Any] = {}
         one_way_suffixes = (
             [prompts[idx][shared:] for idx in one_way_indexes]
@@ -542,10 +562,12 @@ class MLXDecoderBackend(DecoderBackend):
 
         selected_arrays: list[Any] = []
         option_groups: list[list[list[int]]] = []
+        option_flat_ids: list[list[int]] = []
         for index, prompt in enumerate(prompts):
             count = counts[index] if counts is not None else len(self._letter_ids)
             groups, flat_ids = self._option_token_groups(count)
             option_groups.append(groups)
+            option_flat_ids.append(flat_ids)
             if use_two_way and len(prompt) <= TWO_WAY_MAX_TOKENS:
                 logits = self._two_way_last_logits(prompt).astype(mx.float32)
                 logprobs = logits - mx.logsumexp(logits)
@@ -557,7 +579,48 @@ class MLXDecoderBackend(DecoderBackend):
                 logprobs = logits - mx.logsumexp(logits)
             selected_arrays.append(logprobs[mx.array(flat_ids)])
         mx.eval(*selected_arrays)  # single GPU barrier covering every question in the group
-        return [
+        rows = [
             aggregate_group_logprobs(selected.tolist(), groups)
             for selected, groups in zip(selected_arrays, option_groups)
         ]
+
+        if self.reread_below is not None:
+            reread_jobs: list[tuple[int, int, Any]] = []
+            shared_head = prompts[one_way_indexes[0]][:shared] if shared and one_way_indexes else []
+            for index, (prompt, row_first) in enumerate(zip(prompts, rows)):
+                if eligible is not None and not eligible[index]:
+                    continue
+                if max(_softmax_probs(row_first)) >= self.reread_below:
+                    continue
+                if len(prompt) > self.reread_max_tokens:
+                    continue
+                doubled_ids = self._prompt_ids(
+                    self._fitted_state, self._fitted_questions[index], reread=True
+                )
+                if len(doubled_ids) > self.max_length:
+                    continue
+                if self.two_way and len(doubled_ids) > TWO_WAY_MAX_TOKENS:
+                    continue
+                if self.two_way:
+                    logits_2 = self._two_way_last_logits(doubled_ids).astype(mx.float32)
+                    logprobs_2 = logits_2 - mx.logsumexp(logits_2)
+                elif cache is not None and shared and doubled_ids[:shared] == shared_head:
+                    fork_2 = copy.deepcopy(cache)
+                    logits_2 = self._last_logits(doubled_ids[shared:], fork_2).astype(mx.float32)
+                    logprobs_2 = logits_2 - mx.logsumexp(logits_2)
+                else:
+                    logits_2 = self._last_logits(doubled_ids, self._make_cache(self._lm)).astype(
+                        mx.float32
+                    )
+                    logprobs_2 = logits_2 - mx.logsumexp(logits_2)
+                reread_jobs.append(
+                    (index, len(doubled_ids), logprobs_2[mx.array(option_flat_ids[index])])
+                )
+            if reread_jobs:
+                mx.eval(*(arr for _, _, arr in reread_jobs))
+                for index, reread_len, selected_2 in reread_jobs:
+                    scores_2 = aggregate_group_logprobs(selected_2.tolist(), option_groups[index])
+                    rows[index] = _average_reread_logprobs(rows[index], scores_2)
+                    self._group_passes[index] = 2
+                    self._group_reread_tokens[index] = reread_len
+        return rows

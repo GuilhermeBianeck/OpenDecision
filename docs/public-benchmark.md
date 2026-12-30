@@ -105,6 +105,21 @@ One-way causal ablation on the same `v2.0.6` checkpoint (`two_way=False`,
 Peak Metal memory at `4,096` tokens (two-way) was `4.21 GB` (`4.12 GB` at
 `8,192` tokens), well within the `4.50 GB` budget on a 16 GB Apple M5.
 
+Opt-in conditional prefill re-reading (`--reread-below 0.90 --reread-max-tokens
+2000`, repeating the user turn across `"Read the same input again before
+answering:"` and averaging `0.5 * (p_1 + p_2)` on uncertain `choice` and
+`noul`/`boolean` prompts with `0` generated tokens;
+[`lightning-reread-ablation.md`](../benchmarks/reports/lightning-reread-ablation.md))
+lowers JevBench 231 Brier (`0.1626 -> 0.1583`) and 10-bin ECE (`0.0930 ->
+0.0851`; `hard` ECE `0.0930 -> 0.0798`), while `two_way=True` already captures
+bidirectional state-option interactions in one pass (`208 / 231` at `116.4 ms`
+HTTP `p50` vs `206 / 231` at `268.9 ms` when `47.6 %` of soft-distilled items
+fall under `0.90`; `--reread-below 0.70` triggers on `10.4 %` of items at
+`+9.2 %` `p50` with `0.0847` ECE). Re-reading therefore stays off by default
+(`reread_below=None`) and is exposed as an explicit opt-in lever on Python, CLI,
+and `opendecision serve`, with second-pass tokens reported in
+`usage.processed_input_tokens`.
+
 ---
 
 ## 2. `LocalLLaMA/typed-decisions` (`400` cases, `2,000` decisions)

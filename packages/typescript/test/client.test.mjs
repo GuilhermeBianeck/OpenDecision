@@ -74,7 +74,11 @@ test("checks configuration and malformed server responses", async () => {
 
 test("sends the shared systemone request unchanged", async () => {
   const calls = [];
-  const reply = {model: "m", answers: {is_urgent: {type: "noul", noul: 0.9}}, usage: {input_tokens: 5, output_tokens: 0}};
+  const reply = {
+    model: "m",
+    answers: {is_urgent: {type: "noul", noul: 0.9}},
+    usage: {input_tokens: 5, processed_input_tokens: 11, output_tokens: 0},
+  };
   const client = new OpenDecision({fetch: async (url, options) => {
     calls.push({url, options});
     return new Response(JSON.stringify(reply), {status: 200});

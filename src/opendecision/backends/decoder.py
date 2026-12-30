@@ -393,6 +393,72 @@ MIN_STATE_TOKENS = 32
 TWO_WAY_MAX_TOKENS = 4096
 TWO_WAY_PROBE_TOKENS = 8
 TWO_WAY_PROBE_EPSILON = 1e-6
+HEADER_READ_AGAIN = "\n\nRead the same input again before answering:\n"
+DEFAULT_REREAD_MAX_TOKENS = 2000
+REREAD_PROB_FLOOR = 1e-12
+
+
+def validate_reread_options(
+    reread_below: float | None,
+    reread_max_tokens: int | None = None,
+) -> tuple[float | None, int]:
+    """Validate and normalize ``(reread_below, reread_max_tokens)``.
+
+    ``None`` or ``0.0`` disables conditional prefill re-reading (returning ``None``);
+    active thresholds must satisfy ``0.0 < reread_below <= 1.0``.
+    """
+    resolved_below: float | None
+    if reread_below is None:
+        resolved_below = None
+    elif (
+        isinstance(reread_below, bool)
+        or not isinstance(reread_below, (int, float))
+        or not math.isfinite(reread_below)
+        or not 0.0 <= float(reread_below) <= 1.0
+    ):
+        raise ValueError("reread_below must be None or a finite probability in [0.0, 1.0].")
+    else:
+        val = float(reread_below)
+        resolved_below = None if val == 0.0 else val
+
+    if reread_max_tokens is None:
+        resolved_max = DEFAULT_REREAD_MAX_TOKENS
+    elif (
+        isinstance(reread_max_tokens, bool)
+        or not isinstance(reread_max_tokens, int)
+        or reread_max_tokens < 0
+    ):
+        raise ValueError("reread_max_tokens must be a non-negative integer.")
+    else:
+        resolved_max = int(reread_max_tokens)
+
+    return resolved_below, resolved_max
+
+
+def _softmax_probs(log_scores: Sequence[float]) -> list[float]:
+    """Numerically stable softmax over active option log-probabilities."""
+    peak = max(log_scores)
+    exps = [math.exp(score - peak) for score in log_scores]
+    total = math.fsum(exps)
+    if not math.isfinite(total) or total <= 0.0:
+        uniform = 1.0 / len(log_scores)
+        return [uniform] * len(log_scores)
+    return [value / total for value in exps]
+
+
+def _average_reread_logprobs(
+    scores_first: Sequence[float],
+    scores_second: Sequence[float],
+) -> list[float]:
+    """Average two reads' probability distributions and return clamped log-scores."""
+    p_first = _softmax_probs(scores_first)
+    p_second = _softmax_probs(scores_second)
+    return [
+        math.log(max(0.5 * (a + b), REREAD_PROB_FLOOR))
+        for a, b in zip(p_first, p_second, strict=True)
+    ]
+
+
 _RECURRENT_BLOCK_TYPES = frozenset({"linear_attention", "mamba", "recurrent", "conv"})
 _RECURRENT_PATH_SEGMENTS = frozenset({"linear_attn", "mamba", "ssm", "conv"})
 _RECURRENT_CLASS_TAGS = ("gateddeltanet", "linearattention", "mamba", "shortconv")
@@ -740,9 +806,14 @@ class DecoderBackend:
         two_way: bool = False,
         prompt_format: str | None = None,
         truncation: TruncationMode = "head_tail",
+        reread_below: float | None = None,
+        reread_max_tokens: int | None = DEFAULT_REREAD_MAX_TOKENS,
     ) -> None:
         """``precision=None`` resolves with the device: bfloat16 on a GPU, float32 on CPU."""
         self.truncation: TruncationMode = validate_truncation_mode(truncation)
+        self.reread_below, self.reread_max_tokens = validate_reread_options(
+            reread_below, reread_max_tokens
+        )
         if not isinstance(two_way, bool):
             raise BackendError("two_way must be a boolean.")
         if prompt_format is not None and prompt_format not in DECISION_PROMPT_FORMATS:
@@ -792,13 +863,24 @@ class DecoderBackend:
         self._letter_ids: list[int] = []
         self._readout: LabelReadout | None = None
         self._active_counts: list[int] | None = None
+        self._active_reread_eligible: list[bool] | None = None
         self._active_truncation: TruncationMode | None = None
         self._group_truncated: bool = False
+        self._group_passes: list[int] = []
+        self._group_reread_tokens: list[int] = []
+        self._group_prompt_tokens: list[int] = []
+        self._fitted_prefix_text: str = ""
+        self._fitted_state: str = ""
+        self._fitted_questions: list[str] = []
         self._share_prefix: bool = False
         self._lock = threading.RLock()
         self._truncated_states = 0
         self._last_truncated: list[bool] = []
+        self._last_passes: list[int] = []
+        self._last_reread_tokens: list[int] = []
         self._last_statement_truncated: list[bool] = []
+        self._last_statement_passes: list[int] = []
+        self._last_statement_reread_tokens: list[int] = []
         self.load_time_ms: float | None = None
         self.two_way_probe_ms: float | None = None
 
@@ -815,6 +897,8 @@ class DecoderBackend:
             "two_way": self.two_way,
             "two_way_max_tokens": TWO_WAY_MAX_TOKENS,
             "two_way_probe_ms": self.two_way_probe_ms,
+            "reread_below": self.reread_below,
+            "reread_max_tokens": self.reread_max_tokens,
             "shared_state_encoding": not self.two_way,
             "scoring": (
                 "next-token surface-variant logsumexp of the option label"
@@ -1079,6 +1163,23 @@ class DecoderBackend:
                 except ValueError:
                     cache.crop(-len(suffix_ids))
 
+    def _doubled_prompt_text(self, prefix_text: str, suffix_text: str) -> str:
+        """Build the trained conditional re-read prompt with the user turn written twice."""
+        user_marker = "<|im_start|>user\n"
+        end_marker = "<|im_end|>\n<|im_start|>assistant\n"
+        if user_marker in prefix_text and end_marker in suffix_text:
+            head_part, user_head = prefix_text.split(user_marker, 1)
+            user_tail, tail_part = suffix_text.rsplit(end_marker, 1)
+            user_content = f"{user_head}{user_tail}"
+            if self.prompt_format in {"cygnet-trimmed-v2", "saif-di-v1"}:
+                user_content = user_content.strip()
+            return (
+                f"{head_part}{user_marker}{user_content}{HEADER_READ_AGAIN}{user_content}"
+                f"{end_marker}{tail_part}"
+            )
+        combined = f"{prefix_text}{suffix_text}"
+        return f"{combined}{HEADER_READ_AGAIN}{combined}"
+
     def _fit_prefix(
         self,
         state_text: str,
@@ -1093,9 +1194,11 @@ class DecoderBackend:
             else (self._active_truncation or self.truncation)
         )
         safe_state = self._escape(state_text)
-        prefix_ids = self._encode(self._prefix_text(safe_state))
+        prefix_text = self._prefix_text(safe_state)
+        prefix_ids = self._encode(prefix_text)
         if len(prefix_ids) <= budget:
             self._group_truncated = False
+            self._fitted_prefix_text = prefix_text
             return prefix_ids
         if mode == "error":
             raise InputTooLongError(
@@ -1120,10 +1223,12 @@ class DecoderBackend:
             min_keep = minimum
         while keep >= min_keep:
             shortened = slice_state_text(self._tokenizer, state_ids, keep, mode, self._escape)
-            prefix_ids = self._encode(self._prefix_text(shortened))
+            prefix_text = self._prefix_text(shortened)
+            prefix_ids = self._encode(prefix_text)
             if len(prefix_ids) <= budget:
                 self._truncated_states += 1
                 self._group_truncated = True
+                self._fitted_prefix_text = prefix_text
                 return prefix_ids
             keep -= max(1, len(prefix_ids) - budget)
         raise BackendError(
@@ -1150,6 +1255,10 @@ class DecoderBackend:
                 )
             prefix_ids = self._fit_prefix(state_text, self.max_length - longest, truncation=mode)
         counts = self._active_counts
+        eligible = self._active_reread_eligible
+        self._group_passes = [1] * len(suffix_ids)
+        self._group_reread_tokens = [0] * len(suffix_ids)
+        self._group_prompt_tokens = [len(prefix_ids) + len(ids) for ids in suffix_ids]
         use_two_way = self.two_way and not self._share_prefix
         needs_one_way = any(
             not (use_two_way and len(prefix_ids) + len(ids) <= TWO_WAY_MAX_TOKENS)
@@ -1163,9 +1272,61 @@ class DecoderBackend:
             if use_two_way and len(prefix_ids) + len(ids) <= TWO_WAY_MAX_TOKENS:
                 rows.append(self._two_way_letter_logprobs(prefix_ids + ids, count))
             elif custom_one_way:
-                rows.append(self._letter_logprobs(cache, len(prefix_ids), ids))
+                raw = self._letter_logprobs(cache, len(prefix_ids), ids)
+                rows.append(raw[:count] if count is not None else raw)
             else:
                 rows.append(self._letter_logprobs(cache, len(prefix_ids), ids, count))
+
+        if self.reread_below is not None:
+            for idx, row_first in enumerate(rows):
+                if eligible is not None and not eligible[idx]:
+                    continue
+                if max(_softmax_probs(row_first)) >= self.reread_below:
+                    continue
+                if self._group_prompt_tokens[idx] > self.reread_max_tokens:
+                    continue
+                count = counts[idx] if counts is not None else None
+                doubled_text = self._doubled_prompt_text(self._fitted_prefix_text, suffixes[idx])
+                if self.two_way:
+                    doubled_ids = self._encode(doubled_text)
+                    if len(doubled_ids) > self.max_length or len(doubled_ids) > TWO_WAY_MAX_TOKENS:
+                        continue
+                    scores_second = self._two_way_letter_logprobs(doubled_ids, count)
+                    reread_tokens = len(doubled_ids)
+                elif doubled_text.startswith(self._fitted_prefix_text):
+                    if cache is None:
+                        cache = self._prefix_cache(prefix_ids)
+                    doubled_suffix_ids = self._encode(doubled_text[len(self._fitted_prefix_text) :])
+                    reread_tokens = len(prefix_ids) + len(doubled_suffix_ids)
+                    if reread_tokens > self.max_length:
+                        continue
+                    if custom_one_way:
+                        raw_second = self._letter_logprobs(
+                            cache, len(prefix_ids), doubled_suffix_ids
+                        )
+                        scores_second = raw_second[:count] if count is not None else raw_second
+                    else:
+                        scores_second = self._letter_logprobs(
+                            cache, len(prefix_ids), doubled_suffix_ids, count
+                        )
+                else:
+                    doubled_ids = self._encode(doubled_text)
+                    reread_tokens = len(doubled_ids)
+                    if reread_tokens > self.max_length:
+                        continue
+                    temp_cache = self._prefix_cache(doubled_ids[:-1])
+                    if custom_one_way:
+                        raw_second = self._letter_logprobs(
+                            temp_cache, len(doubled_ids) - 1, doubled_ids[-1:]
+                        )
+                        scores_second = raw_second[:count] if count is not None else raw_second
+                    else:
+                        scores_second = self._letter_logprobs(
+                            temp_cache, len(doubled_ids) - 1, doubled_ids[-1:], count
+                        )
+                rows[idx] = _average_reread_logprobs(row_first, scores_second)
+                self._group_passes[idx] = 2
+                self._group_reread_tokens[idx] = reread_tokens
         return rows
 
     def _grouped(self, states: list[str]) -> dict[str, list[int]]:
@@ -1216,6 +1377,8 @@ class DecoderBackend:
         untruncated_max = max(map(len, rows))
         if untruncated_max <= self.max_length:
             self._group_truncated = False
+            self._fitted_state = safe_state
+            self._fitted_questions = safe_questions
             return rows
         if mode == "error":
             raise InputTooLongError(
@@ -1242,6 +1405,8 @@ class DecoderBackend:
             if overflow <= 0:
                 self._truncated_states += 1
                 self._group_truncated = True
+                self._fitted_state = shortened
+                self._fitted_questions = safe_questions
                 return rows
             keep -= max(1, overflow)
         raise BackendError("Question and options too long while preserving state.")
@@ -1274,6 +1439,8 @@ class DecoderBackend:
             self.load()
             self._truncated_states = 0
             self._last_truncated = [False] * len(requests)
+            self._last_passes = [1] * len(requests)
+            self._last_reread_tokens = [0] * len(requests)
             for request in requests:
                 if len(request.choices) > self.max_options:
                     raise BackendError(
@@ -1284,10 +1451,12 @@ class DecoderBackend:
             for (state_text, mode), indexes in self._grouped_requests(requests).items():
                 suffixes: list[str] = []
                 suffix_counts: list[int] = []
+                suffix_eligible: list[bool] = []
                 shifts: list[list[int]] = []
                 for index in indexes:
-                    texts = [self._escape(text) for text in self._candidates(requests[index])]
-                    question = self._escape(requests[index].question)
+                    req = requests[index]
+                    texts = [self._escape(text) for text in self._candidates(req)]
+                    question = self._escape(req.question)
                     count = len(texts)
                     # Distinct, evenly spread rotations: a repeated rotation would
                     # weight one option order twice (K=3 over two options).
@@ -1298,30 +1467,54 @@ class DecoderBackend:
                         }
                     )
                     shifts.append(rotation)
+                    can_reread = (
+                        self.reread_below is not None
+                        and not getattr(req, "_is_score", False)
+                        and len(rotation) == 1
+                        and not getattr(req, "images", None)
+                    )
                     for shift in rotation:
                         rotated = texts[shift:] + texts[:shift]
                         suffixes.append(self._question_text(question, rotated))
                         suffix_counts.append(count)
+                        suffix_eligible.append(can_reread)
                 self._active_counts = suffix_counts
+                self._active_reread_eligible = suffix_eligible
                 self._active_truncation = mode
                 self._group_truncated = False
+                self._group_passes = [1] * len(suffixes)
+                self._group_reread_tokens = [0] * len(suffixes)
+                self._group_prompt_tokens = [0] * len(suffixes)
                 try:
                     rows = self._guard(lambda: self._run_group(state_text, suffixes))
                 finally:
                     self._active_counts = None
+                    self._active_reread_eligible = None
                     self._active_truncation = None
                 group_was_truncated = self._group_truncated
+                group_passes = list(self._group_passes)
+                group_reread_tokens = list(self._group_reread_tokens)
                 cursor = 0
                 for index, rotation in zip(indexes, shifts):
                     self._last_truncated[index] = group_was_truncated
                     count = len(requests[index].choices)
                     totals = [0.0] * count
+                    passes_sum = 0
+                    reread_tok_sum = 0
                     for shift in rotation:
                         row = rows[cursor]
+                        if cursor < len(group_passes):
+                            passes_sum += group_passes[cursor]
+                        else:
+                            passes_sum += 1
+                        if cursor < len(group_reread_tokens):
+                            reread_tok_sum += group_reread_tokens[cursor]
                         cursor += 1
                         # Option j sat at position (j - shift) mod count in this rotation.
                         for option in range(count):
                             totals[option] += row[(option - shift) % count]
+                    self._last_passes[index] = passes_sum
+                    self._last_reread_tokens[index] = reread_tok_sum
                     results[index] = [total / len(rotation) for total in totals]
             self._warn_truncation("question and options")
             scores = [row for row in results if row is not None]
@@ -1339,8 +1532,14 @@ class DecoderBackend:
             self.load()
             self._truncated_states = 0
             self._last_statement_truncated = [False] * len(requests)
+            self._last_statement_passes = [1] * len(requests)
+            self._last_statement_reread_tokens = [0] * len(requests)
             results: list[list[float] | None] = [None] * len(requests)
             for (state_text, mode), indexes in self._grouped_requests(requests).items():
+                eligible = [
+                    self.reread_below is not None and not getattr(requests[index], "images", None)
+                    for index in indexes
+                ]
                 if self.prompt_format is not None:
                     specs = [
                         decision_statement_spec(requests[index], self.prompt_format, self._escape)
@@ -1348,18 +1547,33 @@ class DecoderBackend:
                     ]
                     suffixes = [self._question_text(q, opts) for q, opts, _ in specs]
                     self._active_counts = [len(opts) for _, opts, _ in specs]
+                    self._active_reread_eligible = eligible
                     self._active_truncation = mode
                     self._group_truncated = False
+                    self._group_passes = [1] * len(suffixes)
+                    self._group_reread_tokens = [0] * len(suffixes)
+                    self._group_prompt_tokens = [0] * len(suffixes)
                     self._share_prefix = len(indexes) > 1
                     try:
                         rows = self._guard(lambda: self._run_group(state_text, suffixes))
                     finally:
                         self._active_counts = None
+                        self._active_reread_eligible = None
                         self._active_truncation = None
                         self._share_prefix = False
                     group_was_truncated = self._group_truncated
-                    for index, row, (_, _, true_first) in zip(indexes, rows, specs):
+                    group_passes = list(self._group_passes)
+                    group_reread_tokens = list(self._group_reread_tokens)
+                    for pos, (index, row, (_, _, true_first)) in enumerate(
+                        zip(indexes, rows, specs)
+                    ):
                         self._last_statement_truncated[index] = group_was_truncated
+                        self._last_statement_passes[index] = (
+                            group_passes[pos] if pos < len(group_passes) else 1
+                        )
+                        self._last_statement_reread_tokens[index] = (
+                            group_reread_tokens[pos] if pos < len(group_reread_tokens) else 0
+                        )
                         results[index] = (
                             [row[0], DECISION_NO_UNKNOWN, row[1]]
                             if true_first
@@ -1376,18 +1590,31 @@ class DecoderBackend:
                         for index in indexes
                     ]
                     self._active_counts = [len(STATEMENT_OPTIONS)] * len(suffixes)
+                    self._active_reread_eligible = eligible
                     self._active_truncation = mode
                     self._group_truncated = False
+                    self._group_passes = [1] * len(suffixes)
+                    self._group_reread_tokens = [0] * len(suffixes)
+                    self._group_prompt_tokens = [0] * len(suffixes)
                     self._share_prefix = len(indexes) > 1
                     try:
                         rows = self._guard(lambda: self._run_group(state_text, suffixes))
                     finally:
                         self._active_counts = None
+                        self._active_reread_eligible = None
                         self._active_truncation = None
                         self._share_prefix = False
                     group_was_truncated = self._group_truncated
-                    for index, row in zip(indexes, rows):
+                    group_passes = list(self._group_passes)
+                    group_reread_tokens = list(self._group_reread_tokens)
+                    for pos, (index, row) in enumerate(zip(indexes, rows)):
                         self._last_statement_truncated[index] = group_was_truncated
+                        self._last_statement_passes[index] = (
+                            group_passes[pos] if pos < len(group_passes) else 1
+                        )
+                        self._last_statement_reread_tokens[index] = (
+                            group_reread_tokens[pos] if pos < len(group_reread_tokens) else 0
+                        )
                         results[index] = row[: len(STATEMENT_OPTIONS)]
             self._warn_truncation("statements")
             rows = [row for row in results if row is not None]
@@ -1409,7 +1636,11 @@ class DecoderBackend:
             self.load()
             self._truncated_states = 0
             self._last_truncated = [False] * len(decisions)
+            self._last_passes = [1] * len(decisions)
+            self._last_reread_tokens = [0] * len(decisions)
             self._last_statement_truncated = [False] * len(statements)
+            self._last_statement_passes = [1] * len(statements)
+            self._last_statement_reread_tokens = [0] * len(statements)
             for request in decisions:
                 if len(request.choices) > self.max_options:
                     raise BackendError(
@@ -1427,6 +1658,7 @@ class DecoderBackend:
             ).items():
                 suffixes: list[str] = []
                 suffix_counts: list[int] = []
+                suffix_eligible: list[bool] = []
                 plan: list[tuple[str, int, Any, Any]] = []
                 for item_idx in group_indexes:
                     kind, out_idx, req = items[item_idx]
@@ -1440,10 +1672,17 @@ class DecoderBackend:
                                 for step in range(self.permutations)
                             }
                         )
+                        can_reread = (
+                            self.reread_below is not None
+                            and not getattr(req, "_is_score", False)
+                            and len(rotation) == 1
+                            and not getattr(req, "images", None)
+                        )
                         for shift in rotation:
                             rotated = texts[shift:] + texts[:shift]
                             suffixes.append(self._question_text(question, rotated))
                             suffix_counts.append(count)
+                            suffix_eligible.append(can_reread)
                         plan.append(("d", out_idx, count, rotation))
                     elif self.prompt_format is not None:
                         safe_q, safe_opts, true_first = decision_statement_spec(
@@ -1451,6 +1690,9 @@ class DecoderBackend:
                         )
                         suffixes.append(self._question_text(safe_q, safe_opts))
                         suffix_counts.append(len(safe_opts))
+                        suffix_eligible.append(
+                            self.reread_below is not None and not getattr(req, "images", None)
+                        )
                         plan.append(("s_fmt", out_idx, true_first, None))
                     else:
                         suffixes.append(
@@ -1460,18 +1702,28 @@ class DecoderBackend:
                             )
                         )
                         suffix_counts.append(len(STATEMENT_OPTIONS))
+                        suffix_eligible.append(
+                            self.reread_below is not None and not getattr(req, "images", None)
+                        )
                         plan.append(("s_gen", out_idx, None, None))
                 self._active_counts = suffix_counts
+                self._active_reread_eligible = suffix_eligible
                 self._active_truncation = mode
                 self._group_truncated = False
+                self._group_passes = [1] * len(suffixes)
+                self._group_reread_tokens = [0] * len(suffixes)
+                self._group_prompt_tokens = [0] * len(suffixes)
                 self._share_prefix = len(group_indexes) > 1
                 try:
                     rows = self._guard(lambda: self._run_group(state_text, suffixes))
                 finally:
                     self._active_counts = None
+                    self._active_reread_eligible = None
                     self._active_truncation = None
                     self._share_prefix = False
                 group_was_truncated = self._group_truncated
+                group_passes = list(self._group_passes)
+                group_reread_tokens = list(self._group_reread_tokens)
                 cursor = 0
                 for step_kind, out_idx, arg1, arg2 in plan:
                     if step_kind == "d":
@@ -1479,14 +1731,27 @@ class DecoderBackend:
                         count = int(arg1)
                         rotation = arg2
                         totals = [0.0] * count
+                        passes_sum = 0
+                        reread_tok_sum = 0
                         for shift in rotation:
                             row = rows[cursor]
+                            passes_sum += group_passes[cursor] if cursor < len(group_passes) else 1
+                            if cursor < len(group_reread_tokens):
+                                reread_tok_sum += group_reread_tokens[cursor]
                             cursor += 1
                             for option in range(count):
                                 totals[option] += row[(option - shift) % count]
+                        self._last_passes[out_idx] = passes_sum
+                        self._last_reread_tokens[out_idx] = reread_tok_sum
                         d_results[out_idx] = [total / len(rotation) for total in totals]
                     elif step_kind == "s_fmt":
                         self._last_statement_truncated[out_idx] = group_was_truncated
+                        self._last_statement_passes[out_idx] = (
+                            group_passes[cursor] if cursor < len(group_passes) else 1
+                        )
+                        self._last_statement_reread_tokens[out_idx] = (
+                            group_reread_tokens[cursor] if cursor < len(group_reread_tokens) else 0
+                        )
                         row = rows[cursor]
                         cursor += 1
                         s_results[out_idx] = (
@@ -1496,6 +1761,12 @@ class DecoderBackend:
                         )
                     else:
                         self._last_statement_truncated[out_idx] = group_was_truncated
+                        self._last_statement_passes[out_idx] = (
+                            group_passes[cursor] if cursor < len(group_passes) else 1
+                        )
+                        self._last_statement_reread_tokens[out_idx] = (
+                            group_reread_tokens[cursor] if cursor < len(group_reread_tokens) else 0
+                        )
                         row = rows[cursor]
                         cursor += 1
                         s_results[out_idx] = row[: len(STATEMENT_OPTIONS)]

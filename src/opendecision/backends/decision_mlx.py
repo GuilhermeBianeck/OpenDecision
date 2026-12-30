@@ -55,6 +55,8 @@ from opendecision.backends.decoder import (
     DECISION_SYSTEM_V2 as SYSTEM_V2,
 )
 from opendecision.backends.decoder import (
+    DEFAULT_REREAD_MAX_TOKENS,
+    HEADER_READ_AGAIN,
     WIDE_LABELS,
     decision_candidate_texts,
     decision_request_state_text,
@@ -70,6 +72,7 @@ __all__ = [
     "DEFAULT_MAX_LENGTH",
     "DecisionMLXBackend",
     "DecisionPrompt",
+    "HEADER_READ_AGAIN",
     "NO_UNKNOWN",
     "PREFILL",
     "PROMPT_FORMATS",
@@ -135,6 +138,7 @@ class DecisionPrompt:
         images: int = 0,
         *,
         prompt_format: str = "record-question-options-v1",
+        reread: bool = False,
     ) -> str:
         # Images go first in the user turn, one vision slot each.
         slots = "<|vision_start|><|image_pad|><|vision_end|>" * images
@@ -142,6 +146,8 @@ class DecisionPrompt:
             trimmed = state.strip()
             body = "(empty)" if not trimmed or trimmed in ("{}", "[]") else trimmed
             user = f"State:\n{body}\n\n{question}".strip()
+            if reread:
+                user = f"{user}{HEADER_READ_AGAIN}{user}"
             return (
                 f"<|im_start|>system\n{SYSTEM_SAIF_V1}<|im_end|>\n"
                 f"<|im_start|>user\n{slots}{user}<|im_end|>\n"
@@ -149,22 +155,37 @@ class DecisionPrompt:
             )
         if prompt_format == "cygnet-trimmed-v2":
             user = f"{state.rstrip()}\n\n{question}".strip()
+            if reread:
+                user = f"{user}{HEADER_READ_AGAIN}{user}"
             return (
                 f"<|im_start|>system\n{SYSTEM_V2}<|im_end|>\n"
                 f"<|im_start|>user\n{slots}{user}<|im_end|>\n"
                 f"<|im_start|>assistant\n<think>\n\n</think>\n\n{PREFILL}"
             )
+        user = f"record: {state}\n{question}"
+        if reread:
+            user = f"{user}{HEADER_READ_AGAIN}{user}"
         return (
             f"<|im_start|>system\n{SYSTEM}<|im_end|>\n"
-            f"<|im_start|>user\n{slots}record: {state}\n{question}<|im_end|>\n"
+            f"<|im_start|>user\n{slots}{user}<|im_end|>\n"
             f"<|im_start|>assistant\n<think>\n\n</think>\n\n{PREFILL}"
         )
 
-    def _render_prompt(self, state: str, question: str, images: int = 0) -> str:
-        return self._prompt_text(state, question, images=images, prompt_format=self.prompt_format)
+    def _render_prompt(
+        self, state: str, question: str, images: int = 0, *, reread: bool = False
+    ) -> str:
+        return self._prompt_text(
+            state,
+            question,
+            images=images,
+            prompt_format=self.prompt_format,
+            reread=reread,
+        )
 
-    def _prompt_ids(self, state: str, question: str) -> list[int]:
-        return self._encode(self._render_prompt(self._escape(state), self._escape(question)))
+    def _prompt_ids(self, state: str, question: str, *, reread: bool = False) -> list[int]:
+        return self._encode(
+            self._render_prompt(self._escape(state), self._escape(question), reread=reread)
+        )
 
     def score_statements(self, requests: list[Any]) -> list[list[float]]:
         """Return [true, unknown, false] log-probabilities; unknown is never chosen."""
@@ -174,6 +195,8 @@ class DecisionPrompt:
             self.load()
             self._truncated_states = 0
             self._last_statement_truncated = [False] * len(requests)
+            self._last_statement_passes = [1] * len(requests)
+            self._last_statement_reread_tokens = [0] * len(requests)
             results: list[list[float] | None] = [None] * len(requests)
             for (state_text, mode), indexes in self._grouped_requests(requests).items():
                 specs = [
@@ -182,18 +205,34 @@ class DecisionPrompt:
                 ]
                 suffixes = [self._question_text(q, opts) for q, opts, _ in specs]
                 self._active_counts = [len(opts) for _, opts, _ in specs]
+                self._active_reread_eligible = [
+                    self.reread_below is not None and not getattr(requests[index], "images", None)
+                    for index in indexes
+                ]
                 self._active_truncation = mode
                 self._group_truncated = False
+                self._group_passes = [1] * len(suffixes)
+                self._group_reread_tokens = [0] * len(suffixes)
+                self._group_prompt_tokens = [0] * len(suffixes)
                 self._share_prefix = len(indexes) > 1
                 try:
                     rows = self._guard(lambda: self._run_group(state_text, suffixes))
                 finally:
                     self._active_counts = None
+                    self._active_reread_eligible = None
                     self._active_truncation = None
                     self._share_prefix = False
                 group_was_truncated = self._group_truncated
-                for index, row, (_, _, true_first) in zip(indexes, rows, specs):
+                group_passes = list(self._group_passes)
+                group_reread_tokens = list(self._group_reread_tokens)
+                for pos, (index, row, (_, _, true_first)) in enumerate(zip(indexes, rows, specs)):
                     self._last_statement_truncated[index] = group_was_truncated
+                    self._last_statement_passes[index] = (
+                        group_passes[pos] if pos < len(group_passes) else 1
+                    )
+                    self._last_statement_reread_tokens[index] = (
+                        group_reread_tokens[pos] if pos < len(group_reread_tokens) else 0
+                    )
                     results[index] = (
                         [row[0], NO_UNKNOWN, row[1]] if true_first else [row[1], NO_UNKNOWN, row[0]]
                     )
@@ -213,6 +252,8 @@ class DecisionMLXBackend(DecisionPrompt, MLXDecoderBackend):
         max_length: int | None = None,
         prompt_format: str = "record-question-options-v1",
         two_way: bool = False,
+        reread_below: float | None = None,
+        reread_max_tokens: int | None = DEFAULT_REREAD_MAX_TOKENS,
         **kwargs: Any,
     ):
         if prompt_format not in PROMPT_FORMATS:
@@ -224,6 +265,8 @@ class DecisionMLXBackend(DecisionPrompt, MLXDecoderBackend):
             max_length=DEFAULT_MAX_LENGTH if max_length is None else max_length,
             two_way=two_way,
             prompt_format=prompt_format,
+            reread_below=reread_below,
+            reread_max_tokens=reread_max_tokens,
             **kwargs,
         )
 

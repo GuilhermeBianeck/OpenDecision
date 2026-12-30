@@ -66,6 +66,23 @@ def _model_options(parser: argparse.ArgumentParser) -> None:
         help="Decoder backends: average scores over K rotated option orders (default 1)",
     )
     parser.add_argument(
+        "--reread-below",
+        type=float,
+        default=None,
+        metavar="P",
+        help=(
+            "Decoder backends: re-read prompt twice and average probabilities when "
+            "first-pass top probability is below P (0 disables)"
+        ),
+    )
+    parser.add_argument(
+        "--reread-max-tokens",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Maximum first-pass prompt tokens eligible for conditional re-read (default: 2000)",
+    )
+    parser.add_argument(
         "--precision",
         default=None,
         choices=("float32", "float16", "bfloat16"),
@@ -290,7 +307,13 @@ def _load_model(args: argparse.Namespace, *, name: str | None = None):
     chosen = name or args.model
     if chosen is not None and getattr(args, "task", None):
         raise ValueError("Pass either --model or --task, not both")
-    extra = {"permutations": args.order_averaging} if args.order_averaging != 1 else {}
+    extra: dict[str, Any] = (
+        {"permutations": args.order_averaging} if args.order_averaging != 1 else {}
+    )
+    if getattr(args, "reread_below", None) is not None:
+        extra["reread_below"] = args.reread_below
+    if getattr(args, "reread_max_tokens", None) is not None:
+        extra["reread_max_tokens"] = args.reread_max_tokens
     return DecisionModel(
         chosen,
         task=None if chosen is not None else getattr(args, "task", None),
@@ -991,6 +1014,11 @@ def run(args: argparse.Namespace) -> Any:
                 file=sys.stderr,
             )
         profile = _profile(args.calibration)
+        serve_extra: dict[str, Any] = {}
+        if getattr(args, "reread_below", None) is not None:
+            serve_extra["reread_below"] = args.reread_below
+        if getattr(args, "reread_max_tokens", None) is not None:
+            serve_extra["reread_max_tokens"] = args.reread_max_tokens
         app = create_app(
             args.model,
             args.device,
@@ -1002,6 +1030,7 @@ def run(args: argparse.Namespace) -> Any:
             truncation=args.truncation,
             precision=args.precision,
             order_averaging=args.order_averaging,
+            **serve_extra,
         )
         uvicorn.run(app, host=args.host, port=args.port, access_log=False)
         return None

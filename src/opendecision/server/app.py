@@ -103,6 +103,9 @@ class MultiLabelRequest(BaseModel):
         return labels
 
 
+_UNSET: Any = object()
+
+
 def create_app(
     model_name: str = "base",
     device: str = "auto",
@@ -116,6 +119,8 @@ def create_app(
     truncation: TruncationMode = "head_tail",
     precision: str | None = None,
     order_averaging: int = 1,
+    reread_below: float | None = _UNSET,
+    reread_max_tokens: int | None = _UNSET,
 ) -> FastAPI:
     """Create an HTTP service; load its model once when the lifespan starts.
 
@@ -123,10 +128,17 @@ def create_app(
     The service has no authentication and is intended for loopback binding.
     Saturated inference slots fail with 429 instead of growing an unbounded queue.
     """
+    from opendecision.backends.decoder import validate_reread_options
+
     if max_concurrency < 1:
         raise ValueError("max_concurrency must be positive")
     if truncation not in TRUNCATION_MODES:
         raise ValueError(f"truncation must be one of {TRUNCATION_MODES}, got {truncation!r}")
+    if reread_below is not _UNSET or reread_max_tokens is not _UNSET:
+        validate_reread_options(
+            None if reread_below is _UNSET else reread_below,
+            None if reread_max_tokens is _UNSET else reread_max_tokens,
+        )
     slots = BoundedSemaphore(max_concurrency)
 
     @asynccontextmanager
@@ -134,6 +146,13 @@ def create_app(
         if decision_model is not None:
             app.state.engine = decision_model
         else:
+            extra_kwargs: dict[str, Any] = {}
+            if order_averaging != 1:
+                extra_kwargs["permutations"] = order_averaging
+            if reread_below is not _UNSET:
+                extra_kwargs["reread_below"] = reread_below
+            if reread_max_tokens is not _UNSET:
+                extra_kwargs["reread_max_tokens"] = reread_max_tokens
             app.state.engine = await run_in_threadpool(
                 DecisionModel,
                 model_name,
@@ -144,7 +163,7 @@ def create_app(
                 template=template,
                 truncation=truncation,
                 precision=precision,
-                **({"permutations": order_averaging} if order_averaging != 1 else {}),
+                **extra_kwargs,
             )
             await run_in_threadpool(app.state.engine.backend.ensure_loaded)
         yield

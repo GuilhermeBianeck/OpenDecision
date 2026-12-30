@@ -268,7 +268,7 @@ def test_usage_uses_the_backend_tokenizer_when_there_is_one():
             },
         ).json()
     # One state, one instruction, two options.
-    assert body["usage"] == {"input_tokens": 4, "output_tokens": 0}
+    assert body["usage"] == {"input_tokens": 4, "processed_input_tokens": 4, "output_tokens": 0}
 
 
 def test_systemone_serves_255_options_in_single_pass_on_decoder_backend(monkeypatch):

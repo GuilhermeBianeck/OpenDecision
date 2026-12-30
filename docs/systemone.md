@@ -63,7 +63,7 @@ model with its field names.
                     "probabilities": {"0": 0.06, "1": 0.68, "2": 0.25}, "confidence": 0.43},
     "is_urgent": {"type": "noul", "noul": 0.56}
   },
-  "usage": {"input_tokens": 78, "output_tokens": 0}
+  "usage": {"input_tokens": 78, "processed_input_tokens": 78, "output_tokens": 0}
 }
 ```
 
@@ -76,8 +76,11 @@ abstention, so the most probable option is always reported; use the native
 `/v1/ask` when you want abstention thresholds or raw scores.
 
 `usage.input_tokens` counts the rendered state once plus each instruction,
-option and level, with the checkpoint's own tokenizer. `output_tokens` is always
-zero: answers are read off a single forward pass and no text is generated.
+option and level, with the checkpoint's own tokenizer. `usage.processed_input_tokens`
+equals `usage.input_tokens` on single-pass decisions and includes second-pass
+prompt tokens whenever conditional prefill re-reading (`--reread-below`) runs.
+`output_tokens` is always zero (except for experimental `box` questions):
+answers are read off prefill forward passes and no text is generated.
 
 ## Limits and errors
 

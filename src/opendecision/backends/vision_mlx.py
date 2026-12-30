@@ -25,6 +25,7 @@ from opendecision.backends.decoder import (
     aggregate_group_logprobs,
     build_label_readout,
     decision_statement_spec,
+    validate_reread_options,
 )
 from opendecision.backends.escaping import escape_control_tokens
 from opendecision.backends.truncation import (
@@ -55,12 +56,24 @@ def _pil(uri: str) -> Any:
 class VisionDecisionBackend(DecisionMLXBackend):
     supports_images = True
 
-    def __init__(self, *, permutations: int = 1, two_way: bool = False, **kwargs: Any):
+    def __init__(
+        self,
+        *,
+        permutations: int = 1,
+        two_way: bool = False,
+        reread_below: float | None = None,
+        **kwargs: Any,
+    ):
         if permutations != 1:
             raise BackendError("Order averaging is not available on the vision backend.")
         if two_way:
             raise BackendError("Two-way attention is not available on the vision backend.")
-        super().__init__(two_way=False, **kwargs)
+        resolved_reread, _ = validate_reread_options(reread_below, kwargs.get("reread_max_tokens"))
+        if resolved_reread is not None:
+            raise BackendError(
+                "Conditional prefill re-read is not available on the vision backend."
+            )
+        super().__init__(two_way=False, reread_below=None, **kwargs)
         self._processor: Any = None
         self._prepare: Any = None
 

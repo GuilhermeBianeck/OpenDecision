@@ -247,7 +247,7 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
 }
 
 
-OPTIONAL_BACKEND_KEYS = ("two_way", "prompt_format")
+OPTIONAL_BACKEND_KEYS = ("two_way", "prompt_format", "reread_below", "reread_max_tokens")
 
 
 def backend_options(name: str) -> dict[str, Any]:

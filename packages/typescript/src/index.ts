@@ -222,7 +222,7 @@ export interface SystemOneResponse {
   model: string;
   answers: Record<string, SystemOneAnswer>;
   /** output_tokens is 0 except for box answers, which are generated. */
-  usage: {input_tokens: number; output_tokens: number};
+  usage: {input_tokens: number; processed_input_tokens?: number; output_tokens: number};
 }
 
 export interface ModelInfo {

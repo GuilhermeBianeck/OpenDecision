@@ -210,6 +210,8 @@ DECODERS = frozenset(
 
 def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> DecisionBackend:
     """Construct a lazy backend; auto selects by platform and free memory."""
+    from opendecision.backends.decoder import validate_reread_options
+
     if name == "auto":
         resolved = default_model(device)
     else:
@@ -219,6 +221,23 @@ def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> D
             f"Order averaging applies to decoder backends ({', '.join(sorted(DECODERS))}); "
             f"{resolved} scores each option on its own and is already order-invariant."
         )
+    if "reread_below" in kwargs or "reread_max_tokens" in kwargs:
+        resolved_reread, _ = validate_reread_options(
+            kwargs.get("reread_below"), kwargs.get("reread_max_tokens")
+        )
+        if resolved_reread is not None and resolved not in DECODERS:
+            if resolved == "lightning_vision":
+                raise BackendError(
+                    "Conditional prefill re-read is not available on the vision backend."
+                )
+            raise BackendError(
+                f"Conditional prefill re-read applies to decoder backends "
+                f"({', '.join(sorted(DECODERS))}); {resolved} is a single-pass non-decoder backend."
+            )
+        if resolved not in DECODERS and resolved != "lightning_vision":
+            kwargs = {
+                k: v for k, v in kwargs.items() if k not in {"reread_below", "reread_max_tokens"}
+            }
     if resolved == "onnx":
         from opendecision.backends.onnx import OnnxBackend
 
