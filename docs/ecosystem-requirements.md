@@ -140,14 +140,14 @@ ID, audit fixes, and acceptance bar.
   repo variables while the unrelated PyPI `opendecision` project name is
   resolved). *Accept:* clean venv installs `opendecision==0.3.0`.
 
-## M10 — Deferred backlog (`v0.4+`)
+## M10 — Post-`0.3.0` wave (shipped on `main`, closed)
 
-- **#56 (`ARCH-3`)** Conditional `<0.90` 2× prefill re-read on uncertain calls.
-- **#57 (`ARCH-4`)** Balanced shared-KV layouts (`mlx_decoder.py:155-169`
-  already caches the 1-way prefix across rotations).
-- **#62 (`API-6`)** OpenAI `/v1/decisions` (`/api/alpha/decisions` dropped).
-- **#63 (`VIS-3`)** 8-image `3.28 MP` expansion & `assets` map, plus Tier-2
-  `>16 GB` models (e.g., `Strands 26B-A4B`, `~18 GB` MLX Q4 / `51.6 GB` bf16).
+- **#56 (`ARCH-3`)** Opt-in conditional prefill re-read (`--reread-below`, `2000` tok).
+- **#57 (`ARCH-4`)** Balanced Latin-square shared-KV layouts & `--order-averaging auto`
+  (`0.28%` flips at `86.1 ms` `p50`, `0.9551` test acc on `lightning`).
+- **#62 (`API-6`)** OpenAI `POST /v1/decisions` & `.decisions()` (`/api/alpha/decisions` dropped).
+- **#63 (`VIS-3`)** Named `assets` map, `8`-image `1.64 MP` budget & `< 0.80` `3.28 MP`
+  memory-guarded re-read (`<= 4.08 GB` Metal; Tier-2 `>16 GB` models stay out of 16 GB default).
 
 ## Cut and merged trail
 

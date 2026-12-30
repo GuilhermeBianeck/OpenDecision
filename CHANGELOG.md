@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **M10 (`#56`, `#57`, `#62`, `#63`, closed):**
+  - `#56` (`ARCH-3`): opt-in conditional prefill re-read (`--reread-below`,
+    `reread_max_tokens=2000`, `passes_per_decision`, and `/v1/systemone`
+    `usage.processed_input_tokens`), with empirical ablation committed in
+    `benchmarks/reports/lightning-reread-ablation.md`.
+  - `#57` (`ARCH-4`): balanced antipodal Latin-square option rotations,
+    shared-KV one-way prefix rotation, and margin-gated
+    `--order-averaging auto` (`order_cutoff=0.35`), cutting `lightning`
+    option-order flips from `5.68 %` to `0.28 %` (`1 / 352`) at `86.1 ms` warm
+    `p50` while lifting test objective accuracy to `0.9551` (`ECE 0.0130`).
+  - `#62` (`API-6`): OpenAI `POST /v1/decisions` wire support (`predicate`,
+    `choice`, `score`, `output_tokens: 0`, `reasoning_tokens: 0`, full
+    `RequestBody` guards) and `.decisions()` across `DecisionModel`, Python
+    `Client`, and TypeScript `@opendecision/client` (`/api/alpha/decisions`
+    omitted).
+  - `#63` (`VIS-3`): named image `assets` reference map with repeated-reference
+    deduplication and strict offline URL rejection (`422`), `8`-image cap at
+    `1.64 MP` (`1,638,400` px), and memory-guarded `< 0.80` adaptive `3.28 MP`
+    (`3,276,800` px) re-reading (`59.4 %` vs `43.8 %` at `1.0 MP` on `4.94 MP`
+    fine-print receipt/UI probes, `100 %` on 8-image `assets` probes, `<= 4.08 GB`
+    peak Metal memory).
+
 ## 0.3.0 — 2026-12-30
 
 Highlights, as they stand at release (the entries below are in the order the

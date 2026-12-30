@@ -58,10 +58,21 @@ specifications and the deferred `M10` backlog live in
 See [CHANGELOG.md](../CHANGELOG.md) and [PROGRESS.md](../PROGRESS.md) for the
 full `0.3.0` and `0.2.0` release records and verified reports.
 
-## Deferred (`M10`, `v0.4+`)
+## Shipped on `main` post-`0.3.0` (`M10`, closed)
 
-- `#56` (`ARCH-3` conditional 2× prefill re-read), `#57` (`ARCH-4` balanced
-  shared-KV layouts), `#62` (`API-6` OpenAI `/v1/decisions`), `#63` (`VIS-3`
-  8-image `3.28 MP` expansion), and Tier-2 `>16 GB` models (e.g., `Strands 26B-A4B`).
-- Independent deployment corpora, CoreML/dynamic server batching, and optional
-  training/distillation scripts under [training/README.md](../training/README.md).
+- **`#56` (`ARCH-3`):** opt-in conditional prefill re-read (`--reread-below`,
+  `reread_max_tokens=2000`, `passes_per_decision`, `processed_input_tokens`).
+- **`#57` (`ARCH-4`):** balanced antipodal Latin-square option layouts,
+  shared-KV one-way prefix rotation, and `--order-averaging auto` (`0.28%`
+  order flips at `86.1 ms` warm `p50`, `0.9551` test accuracy on `lightning`).
+- **`#62` (`API-6`):** OpenAI `POST /v1/decisions` and `.decisions()` across
+  Python and TypeScript SDKs (`/api/alpha/decisions` omitted).
+- **`#63` (`VIS-3`):** named image `assets` map with deduplication, `8`-image
+  `1.64 MP` base budget, and memory-guarded `< 0.80` `3.28 MP` adaptive re-read
+  (`<= 4.08 GB` peak Metal).
+
+## Future directions (`v0.4+`)
+
+- Tier-2 `>16 GB` models (e.g., `Strands 26B-A4B`), independent deployment
+  corpora, CoreML/dynamic server batching, and optional distillation scripts
+  under [training/README.md](../training/README.md).
