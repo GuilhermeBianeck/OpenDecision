@@ -32,6 +32,7 @@ from .schemas import (
     StatementRequest,
     StateValue,
     WideDecisionRequest,
+    evaluate_fallback,
     render_state,
 )
 from .systemone import SystemOneRequest, SystemOneResponse
@@ -148,6 +149,7 @@ class DecisionModel:
         choices: list[str | ChoiceOption | dict[str, Any]],
         abstain_threshold: float | None = None,
         margin_threshold: float | None = None,
+        idk_cutoff: float | None = None,
         include_raw_scores: bool = False,
         images: list[str] | None = None,
     ) -> DecisionResult:
@@ -158,6 +160,7 @@ class DecisionModel:
             choices=choices,
             abstain_threshold=abstain_threshold,
             margin_threshold=margin_threshold,
+            idk_cutoff=idk_cutoff,
             include_raw_scores=include_raw_scores,
             images=images or [],
         )
@@ -206,13 +209,24 @@ class DecisionModel:
         # Deterministic tie-breaking is independent of caller option ordering.
         top = min(range(len(effective)), key=lambda i: (-effective[i], labels[i]))
         confidence = margin(effective)
-        abstained = (
-            force_abstain
-            or (
-                request.abstain_threshold is not None and effective[top] < request.abstain_threshold
-            )
-            or (request.margin_threshold is not None and confidence < request.margin_threshold)
+        fallback_info = (
+            {}
+            if request._is_score
+            else evaluate_fallback(request.choices, labels, effective, request.idk_cutoff)
         )
+        if fallback_info.get("fallback_triggered") and not force_abstain:
+            abstained = False
+            selected_choice: str | None = str(fallback_info["fallback_choice"])
+        else:
+            abstained = (
+                force_abstain
+                or (
+                    request.abstain_threshold is not None
+                    and effective[top] < request.abstain_threshold
+                )
+                or (request.margin_threshold is not None and confidence < request.margin_threshold)
+            )
+            selected_choice = None if abstained else labels[top]
         metadata = {
             "revision": self.backend.revision,
             "device": self.backend.device,
@@ -229,13 +243,14 @@ class DecisionModel:
             "elimination_rounds": 1,
             "distribution_scope": "all",
             "calibration": self.calibration.model_dump() if self.calibration else None,
+            **fallback_info,
             **(extra_metadata or {}),
         }
         backend_metadata = getattr(self.backend, "metadata", {})
         if isinstance(backend_metadata, dict):
             metadata["backend_details"] = backend_metadata
         return DecisionResult(
-            choice=None if abstained else labels[top],
+            choice=selected_choice,
             probabilities=dict(zip(labels, effective)),
             normalized_probabilities=dict(zip(labels, normalized)),
             calibrated_probabilities=dict(zip(labels, calibrated)) if calibrated else None,
@@ -291,6 +306,7 @@ class DecisionModel:
         shortlist: int | None = None,
         abstain_threshold: float | None = None,
         margin_threshold: float | None = None,
+        idk_cutoff: float | None = None,
         include_raw_scores: bool = False,
     ) -> DecisionResult:
         """Choose among more candidates than one round can hold, by elimination.
@@ -314,6 +330,7 @@ class DecisionModel:
             choices=choices,
             abstain_threshold=abstain_threshold,
             margin_threshold=margin_threshold,
+            idk_cutoff=idk_cutoff,
             include_raw_scores=include_raw_scores,
         )
         limit = shortlist if shortlist is not None else self.max_choices
@@ -360,12 +377,24 @@ class DecisionModel:
                 pool = survivors[:limit]
                 break
             pool = survivors
+        explicit_fallback = next(
+            (c for c in request.choices if isinstance(c, ChoiceOption) and c.is_fallback),
+            None,
+        )
+        if explicit_fallback is not None and all(
+            (c.label if isinstance(c, ChoiceOption) else c) != explicit_fallback.label for c in pool
+        ):
+            if len(pool) >= limit:
+                pool = [*pool[:-1], explicit_fallback]
+            else:
+                pool = [*pool, explicit_fallback]
         final = self.choose(
             state=state,
             question=question,
             choices=pool,
             abstain_threshold=abstain_threshold,
             margin_threshold=margin_threshold,
+            idk_cutoff=idk_cutoff,
             include_raw_scores=include_raw_scores,
         )
         return final.model_copy(
@@ -543,6 +572,7 @@ class DecisionModel:
         choices: list[str | ChoiceOption | dict[str, Any]],
         abstain_threshold: float | None = None,
         margin_threshold: float | None = None,
+        idk_cutoff: float | None = None,
         include_raw_scores: bool = False,
         images: list[str] | None = None,
     ) -> RankingResult:
@@ -553,6 +583,7 @@ class DecisionModel:
             choices=choices,
             abstain_threshold=abstain_threshold,
             margin_threshold=margin_threshold,
+            idk_cutoff=idk_cutoff,
             include_raw_scores=include_raw_scores,
             images=images,
         )
@@ -778,6 +809,7 @@ class DecisionModel:
                 choices=candidates,
                 abstain_threshold=spec.abstain_threshold,
                 margin_threshold=spec.margin_threshold,
+                idk_cutoff=None if isinstance(spec, ScoreQuestion) else spec.idk_cutoff,
                 include_raw_scores=spec.include_raw_scores,
                 images=request.images,
             )
@@ -845,6 +877,7 @@ class DecisionModel:
         questions: dict[str, list[str | ChoiceOption | dict[str, Any]]],
         abstain_threshold: float | None = None,
         margin_threshold: float | None = None,
+        idk_cutoff: float | None = None,
     ) -> dict[str, DecisionResult]:
         """Batch independent choice questions over a shared state, keyed by question text.
 
@@ -861,6 +894,7 @@ class DecisionModel:
                     choices=choices,
                     abstain_threshold=abstain_threshold,
                     margin_threshold=margin_threshold,
+                    idk_cutoff=idk_cutoff,
                 )
                 for question, choices in questions.items()
             },

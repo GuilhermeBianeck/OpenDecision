@@ -41,6 +41,17 @@ def binary_auroc(labels: list[bool], scores: list[float]) -> float | None:
     return favorable / (positives * negatives)
 
 
+def is_fallback_selected(record: dict[str, Any]) -> bool:
+    """True when a prediction selected its declared fallback option (not a domain choice)."""
+    choice = record.get("choice")
+    if choice is None:
+        return False
+    meta = record.get("metadata")
+    if isinstance(meta, dict) and meta.get("fallback_choice") is not None:
+        return bool(choice == meta.get("fallback_choice"))
+    return False
+
+
 def classification_metrics(records: list[dict[str, Any]], bins: int = 10) -> dict[str, Any]:
     """Score records with target, probabilities, choice, confidence and abstained.
 
@@ -126,11 +137,15 @@ def classification_metrics(records: list[dict[str, Any]], bins: int = 10) -> dic
                 else "At least one class has no positive or negative examples.",
             }
         )
-    answered = [r for r in records if r.get("choice") is not None]
+    answered = [r for r in records if r.get("choice") is not None and not is_fallback_selected(r)]
     thresholds = []
     for threshold in (0.0, 0.25, 0.5, 0.75, 0.8, 0.9, 0.95):
         selected = [
-            r for r in records if r.get("choice") is not None and r["confidence"] >= threshold
+            r
+            for r in records
+            if r.get("choice") is not None
+            and not is_fallback_selected(r)
+            and r["confidence"] >= threshold
         ]
         thresholds.append(
             {

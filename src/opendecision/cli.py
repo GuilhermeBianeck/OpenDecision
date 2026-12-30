@@ -100,6 +100,12 @@ def _request_options(
         parser.add_argument("--raw-scores", action="store_true")
     parser.add_argument("--abstain-threshold", type=float, help="Minimum top probability")
     parser.add_argument("--margin-threshold", type=float, help="Minimum top-two probability margin")
+    if candidates == "choices":
+        parser.add_argument(
+            "--idk-cutoff",
+            type=float,
+            help="Select fallback choice when top non-fallback probability is below this",
+        )
     if not choices:
         parser.add_argument(
             "--unsupported-threshold",
@@ -158,6 +164,30 @@ def build_parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--limit", type=int)
     benchmark.add_argument("--robustness", action="store_true")
     benchmark.add_argument("--request-batch-size", type=int, default=1)
+    benchmark.add_argument(
+        "--abstain-threshold",
+        type=float,
+        help="Symmetric top-probability abstention threshold applied across all cases",
+    )
+    benchmark.add_argument(
+        "--margin-threshold",
+        type=float,
+        help="Symmetric top-two margin threshold applied across all cases",
+    )
+    benchmark.add_argument(
+        "--idk-cutoff",
+        type=float,
+        help="Symmetric fallback cutoff over renormalized non-fallback choice probabilities",
+    )
+    benchmark.add_argument(
+        "--fallback-choice",
+        help="Symmetric explicit ChoiceOption(is_fallback=True) label appended to choice cases",
+    )
+    benchmark.add_argument(
+        "--empirical-cutoffs",
+        action="store_true",
+        help="Apply the loaded calibration profile's per-K empirical validation cutoffs symmetrically",
+    )
     consistency = commands.add_parser(
         "consistency",
         help="Measure negation consistency, option-order invariance and appended-context robustness",
@@ -378,6 +408,11 @@ def _benchmark(args: argparse.Namespace) -> dict[str, Any]:
             split=args.split,
             limit=args.limit,
             robustness=args.robustness,
+            abstain_threshold=args.abstain_threshold,
+            margin_threshold=args.margin_threshold,
+            idk_cutoff=args.idk_cutoff,
+            fallback_option=args.fallback_choice,
+            use_empirical_cutoffs=args.empirical_cutoffs,
         )
         output = args.output
         if len(names) > 1:
@@ -911,7 +946,11 @@ def run(args: argparse.Namespace) -> Any:
         elif args.command == "score":
             request.update(levels=args.levels, include_raw_scores=args.raw_scores)
         else:
-            request.update(choices=_choices(args), include_raw_scores=args.raw_scores)
+            request.update(
+                choices=_choices(args),
+                idk_cutoff=args.idk_cutoff,
+                include_raw_scores=args.raw_scores,
+            )
         return getattr(engine, "choose" if args.command == "decide" else args.command)(**request)
     if args.command == "ask":
         questions = json.loads(args.questions_json.read_text(encoding="utf-8"))

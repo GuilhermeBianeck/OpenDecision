@@ -9,7 +9,13 @@ import time
 from typing import Any
 from urllib.parse import quote
 
-from opendecision.schemas import ChoiceOption, DecisionRequest, DecisionResult, StateValue
+from opendecision.schemas import (
+    ChoiceOption,
+    DecisionRequest,
+    DecisionResult,
+    StateValue,
+    evaluate_fallback,
+)
 
 
 class ExternalUnavailable(RuntimeError):
@@ -151,11 +157,22 @@ class RemoteDecisionModel:
         order = sorted(choices, key=lambda choice: (-probabilities[choice], choice))
         top = probabilities[order[0]]
         margin = top - probabilities[order[1]]
-        abstained = (request.abstain_threshold is not None and top < request.abstain_threshold) or (
-            request.margin_threshold is not None and margin < request.margin_threshold
+        fallback_info = evaluate_fallback(
+            request.choices,
+            choices,
+            [probabilities[choice] for choice in choices],
+            request.idk_cutoff,
         )
+        if fallback_info.get("fallback_triggered"):
+            abstained = False
+            selected_choice: str | None = str(fallback_info["fallback_choice"])
+        else:
+            abstained = (
+                request.abstain_threshold is not None and top < request.abstain_threshold
+            ) or (request.margin_threshold is not None and margin < request.margin_threshold)
+            selected_choice = None if abstained else order[0]
         return DecisionResult(
-            choice=None if abstained else order[0],
+            choice=selected_choice,
             probabilities=probabilities,
             normalized_probabilities=probabilities,
             calibrated_probabilities=None,
@@ -174,6 +191,7 @@ class RemoteDecisionModel:
                 "latency_scope": "end-to-end client-observed remote API",
                 "usage": payload.get("usageMetadata"),
                 "remote_state_transmitted": True,
+                **fallback_info,
             },
         )
 

@@ -16,6 +16,34 @@ MAX_STATE_CHARACTERS = 262_144
 MAX_QUESTIONS_PER_STATE = 128
 MAX_WIDE_CHOICES = 2048
 
+CANONICAL_FALLBACK_LABELS: frozenset[str] = frozenset(
+    {
+        # H2O-Lightning v2.0.6 IDK_LABELS (h2o_lightning_shim.py)
+        "i don't know",
+        "i do not know",
+        "don't know",
+        "do not know",
+        "dont know",
+        "i dont know",
+        "idk",
+        "not sure",
+        "i'm not sure",
+        "im not sure",
+        "i am not sure",
+        "unsure",
+        "no idea",
+        # Canonical fallback / abstention labels when idk_cutoff is opted into
+        "unknown",
+        "cannot determine",
+        "cannot be determined",
+        "cannot tell",
+        "insufficient information",
+        "not enough information",
+        "undetermined",
+        "abstain",
+    }
+)
+
 StateValue = str | dict[str, Any] | list[str]
 """Context to decide about: plain text, a record with named fields, or a list of texts."""
 
@@ -95,6 +123,7 @@ class ChoiceOption(PublicModel):
     examples: list[Annotated[str, Field(min_length=1, max_length=1024)]] | None = Field(
         default=None, max_length=8
     )
+    is_fallback: bool = False
 
     @field_validator("label")
     @classmethod
@@ -124,12 +153,113 @@ def _labels(choices: list[str | ChoiceOption]) -> list[str]:
     return [choice.label if isinstance(choice, ChoiceOption) else choice for choice in choices]
 
 
+def _normalize_fallback_text(text: str | None) -> str:
+    if not text:
+        return ""
+    cleaned = text.replace("’", "'").replace("‘", "'").replace("_", " ").replace("-", " ").lower()
+    return " ".join(cleaned.split()).strip(" .!?\"'()[]")
+
+
+def resolve_fallback_choice(
+    choices: list[str | ChoiceOption],
+    *,
+    allow_canonical: bool = False,
+) -> tuple[str | None, str | None]:
+    """Identify an explicit ``is_fallback=True`` option or opt-in canonical fallback label."""
+    explicit = [
+        choice.label
+        for choice in choices
+        if isinstance(choice, ChoiceOption) and choice.is_fallback
+    ]
+    if len(explicit) > 1:
+        raise ValueError("at most one choice may set is_fallback=True")
+    if len(explicit) == 1:
+        return explicit[0], "explicit"
+    if not allow_canonical:
+        return None, None
+    hits: list[str] = []
+    for choice in choices:
+        if isinstance(choice, ChoiceOption):
+            if (
+                _normalize_fallback_text(choice.label) in CANONICAL_FALLBACK_LABELS
+                or _normalize_fallback_text(choice.description) in CANONICAL_FALLBACK_LABELS
+            ):
+                hits.append(choice.label)
+        elif _normalize_fallback_text(choice) in CANONICAL_FALLBACK_LABELS:
+            hits.append(choice)
+    if len(hits) == 1:
+        return hits[0], "canonical_label"
+    return None, None
+
+
+def evaluate_fallback(
+    choices: list[str | ChoiceOption],
+    labels: list[str],
+    effective: list[float],
+    idk_cutoff: float | None,
+) -> dict[str, Any]:
+    """Renormalize non-fallback real options and evaluate ``idk_cutoff`` selection.
+
+    Matches H2O-Lightning v2.0.6's IDK rule (real options renormalized; select the
+    fallback option iff their top probability is strictly below ``idk_cutoff``)
+    without injecting any virtual candidate or mutating ``DecisionResult.probabilities``.
+    """
+    fallback_choice, fallback_source = resolve_fallback_choice(
+        choices, allow_canonical=(idk_cutoff is not None)
+    )
+    if fallback_choice is None:
+        if idk_cutoff is None:
+            return {}
+        return {
+            "fallback_choice": None,
+            "fallback_source": None,
+            "fallback_triggered": False,
+            "idk_cutoff": idk_cutoff,
+            "non_fallback_probabilities": None,
+            "top_non_fallback_choice": None,
+            "top_non_fallback_probability": None,
+        }
+    real_pairs = [
+        (label, float(prob))
+        for label, prob in zip(labels, effective, strict=True)
+        if label != fallback_choice
+    ]
+    real_mass = math.fsum(prob for _, prob in real_pairs)
+    if real_mass > 0.0:
+        non_fallback_probs = {
+            label: min(1.0, max(0.0, prob / real_mass)) for label, prob in real_pairs
+        }
+    else:
+        uniform = 1.0 / len(real_pairs)
+        non_fallback_probs = {label: uniform for label, _ in real_pairs}
+    top_non_fallback_choice = min(
+        (label for label, _ in real_pairs),
+        key=lambda label: (-non_fallback_probs[label], label),
+    )
+    top_non_fallback_prob = non_fallback_probs[top_non_fallback_choice]
+    triggered = idk_cutoff is not None and top_non_fallback_prob < idk_cutoff
+    return {
+        "fallback_choice": fallback_choice,
+        "fallback_source": fallback_source,
+        "fallback_triggered": triggered,
+        "idk_cutoff": idk_cutoff,
+        "non_fallback_probabilities": non_fallback_probs,
+        "top_non_fallback_choice": top_non_fallback_choice,
+        "top_non_fallback_probability": top_non_fallback_prob,
+    }
+
+
 def _validate_choices(value: list[str | ChoiceOption]) -> list[str | ChoiceOption]:
     labels = _labels(value)
     if any(not label.strip() or len(label) > 4096 for label in labels):
         raise ValueError("choices must be nonblank and at most 4096 characters")
     if len({label.strip() for label in labels}) != len(labels):
         raise ValueError("choices must be unique, including surrounding whitespace")
+    fallback_count = sum(
+        1 for choice in value if isinstance(choice, ChoiceOption) and choice.is_fallback
+    )
+    if fallback_count > 1:
+        raise ValueError("at most one choice may set is_fallback=True")
     return value
 
 
@@ -145,6 +275,7 @@ class DecisionRequest(PublicModel):
     choices: list[str | ChoiceOption] = Field(min_length=2, max_length=256)
     abstain_threshold: Probability | None = None
     margin_threshold: Probability | None = None
+    idk_cutoff: Probability | None = None
     include_raw_scores: bool = False
     # Base64 data URIs, read by vision backends; see opendecision.images.
     images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
@@ -192,6 +323,7 @@ class WideDecisionRequest(PublicModel):
     choices: list[str | ChoiceOption] = Field(min_length=2, max_length=MAX_WIDE_CHOICES)
     abstain_threshold: Probability | None = None
     margin_threshold: Probability | None = None
+    idk_cutoff: Probability | None = None
     include_raw_scores: bool = False
 
     _validate_state = field_validator("state")(classmethod(lambda cls, v: validate_state(v)))
@@ -325,8 +457,15 @@ class DecisionResult(PublicModel):
             raise ValueError("top_probability must match the distribution")
         if not math.isclose(self.confidence, ordered[0] - ordered[1], abs_tol=1e-8):
             raise ValueError("confidence must equal the top-two margin")
-        if self.choice is not None and not math.isclose(
-            self.probabilities[self.choice], ordered[0], abs_tol=1e-8
+        is_triggered_fallback = (
+            self.choice is not None
+            and self.metadata.get("fallback_triggered") is True
+            and self.metadata.get("fallback_choice") == self.choice
+        )
+        if (
+            self.choice is not None
+            and not is_triggered_fallback
+            and not math.isclose(self.probabilities[self.choice], ordered[0], abs_tol=1e-8)
         ):
             raise ValueError("selected choice must maximize probability")
         if self.raw_scores is not None and (
@@ -409,6 +548,7 @@ class ChoiceQuestion(PublicModel):
     choices: list[str | ChoiceOption] = Field(min_length=2, max_length=256)
     abstain_threshold: Probability | None = None
     margin_threshold: Probability | None = None
+    idk_cutoff: Probability | None = None
     include_raw_scores: bool = False
 
     @field_validator("question")

@@ -20,11 +20,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from opendecision.api import DecisionModel
 from opendecision.metrics import (
     classification_metrics,
+    is_fallback_selected,
     ordinal_metrics,
     percentile,
     ranking_metrics,
 )
-from opendecision.schemas import DecisionRequest, ScoreRequest, StatementRequest
+from opendecision.schemas import ChoiceOption, DecisionRequest, ScoreRequest, StatementRequest
 
 Family = Literal[
     "objective",
@@ -106,25 +107,54 @@ class BenchmarkCase(BaseModel):
             raise ValueError("target_ranking must contain each choice exactly once")
         return self
 
-    def to_request(self) -> DecisionRequest | StatementRequest | ScoreRequest:
-        threshold = 0.55 if self.expected_abstain else None
+    def to_request(
+        self,
+        *,
+        abstain_threshold: float | None = None,
+        margin_threshold: float | None = None,
+        idk_cutoff: float | None = None,
+        fallback_option: str | ChoiceOption | None = None,
+    ) -> DecisionRequest | StatementRequest | ScoreRequest:
+        """Build an inference request symmetrically without peeking at ground-truth labels."""
         if self.kind == "boolean":
             return StatementRequest(
-                state=self.state, statement=self.statement, abstain_threshold=threshold
+                state=self.state,
+                statement=self.statement,
+                abstain_threshold=abstain_threshold,
+                margin_threshold=margin_threshold,
             )
         if self.kind == "score":
             return ScoreRequest(
                 state=self.state,
                 question=self.question,
                 levels=self.levels,
-                abstain_threshold=threshold,
+                abstain_threshold=abstain_threshold,
+                margin_threshold=margin_threshold,
                 include_raw_scores=True,
             )
+        choices: list[str | ChoiceOption] = list(self.choices)
+        if fallback_option is not None:
+            fb = (
+                fallback_option.model_copy(update={"is_fallback": True})
+                if isinstance(fallback_option, ChoiceOption)
+                else ChoiceOption(label=fallback_option, is_fallback=True)
+            )
+            existing = [
+                idx
+                for idx, item in enumerate(choices)
+                if (item.label if isinstance(item, ChoiceOption) else item) == fb.label
+            ]
+            if existing:
+                choices[existing[0]] = fb
+            else:
+                choices.append(fb)
         return DecisionRequest(
             state=self.state,
             question=self.question,
-            choices=self.choices,
-            abstain_threshold=threshold,
+            choices=choices,
+            abstain_threshold=abstain_threshold,
+            margin_threshold=margin_threshold,
+            idk_cutoff=idk_cutoff,
             include_raw_scores=True,
         )
 
@@ -188,7 +218,44 @@ def _distribution(result: Any, name: str = "probabilities") -> dict[str, float]:
     return dict(getattr(result, name))
 
 
-def _evaluate(model: Any, cases: list[BenchmarkCase]) -> list[Any]:
+def _request_for_case(
+    case: BenchmarkCase,
+    model: Any,
+    *,
+    abstain_threshold: float | None = None,
+    margin_threshold: float | None = None,
+    idk_cutoff: float | None = None,
+    fallback_option: str | ChoiceOption | None = None,
+    use_empirical_cutoffs: bool = False,
+) -> DecisionRequest | StatementRequest | ScoreRequest:
+    """Build a case request using only observable request shape (never labels)."""
+    effective_abstain = abstain_threshold
+    if use_empirical_cutoffs and effective_abstain is None and case.kind == "choice":
+        calibration = getattr(model, "calibration", None)
+        if calibration is not None and hasattr(calibration, "empirical_cutoff"):
+            base_req = case.to_request(fallback_option=fallback_option)
+            assert isinstance(base_req, DecisionRequest)
+            cutoff = calibration.empirical_cutoff(len(base_req.choices))
+            if cutoff is not None and cutoff.get("abstain_threshold", 0.0) > 0.0:
+                effective_abstain = float(cutoff["abstain_threshold"])
+    return case.to_request(
+        abstain_threshold=effective_abstain,
+        margin_threshold=margin_threshold,
+        idk_cutoff=idk_cutoff,
+        fallback_option=fallback_option,
+    )
+
+
+def _evaluate(
+    model: Any,
+    cases: list[BenchmarkCase],
+    *,
+    abstain_threshold: float | None = None,
+    margin_threshold: float | None = None,
+    idk_cutoff: float | None = None,
+    fallback_option: str | ChoiceOption | None = None,
+    use_empirical_cutoffs: bool = False,
+) -> list[Any]:
     """Score one chunk, one batch call per kind, and return results in case order.
 
     Models without statement or score batches (remote baselines) fall back to
@@ -199,7 +266,18 @@ def _evaluate(model: Any, cases: list[BenchmarkCase]) -> list[Any]:
     for index, case in enumerate(cases):
         by_kind[case.kind].append(index)
     for kind, indexes in by_kind.items():
-        requests = [cases[i].to_request() for i in indexes]
+        requests = [
+            _request_for_case(
+                cases[i],
+                model,
+                abstain_threshold=abstain_threshold,
+                margin_threshold=margin_threshold,
+                idk_cutoff=idk_cutoff,
+                fallback_option=fallback_option,
+                use_empirical_cutoffs=use_empirical_cutoffs,
+            )
+            for i in indexes
+        ]
         if kind == "boolean" and hasattr(model, "statement_batch"):
             outputs = model.statement_batch(requests)
         elif kind == "score" and hasattr(model, "score_batch"):
@@ -214,6 +292,7 @@ def _evaluate(model: Any, cases: list[BenchmarkCase]) -> list[Any]:
                         question=getattr(r, "statement", None) or r.question,
                         choices=["yes", "no"] if kind == "boolean" else r.levels,
                         abstain_threshold=r.abstain_threshold,
+                        margin_threshold=r.margin_threshold,
                         include_raw_scores=kind == "score",
                     )
                     for r in requests
@@ -287,6 +366,11 @@ def run_benchmark(
     split: str = "test",
     limit: int | None = None,
     robustness: bool = False,
+    abstain_threshold: float | None = None,
+    margin_threshold: float | None = None,
+    idk_cutoff: float | None = None,
+    fallback_option: str | ChoiceOption | None = None,
+    use_empirical_cutoffs: bool = False,
 ) -> dict[str, Any]:
     """Run explicitly selected cases; no inference or download happens on import.
 
@@ -300,13 +384,20 @@ def run_benchmark(
         selected = selected[:limit]
     if not selected:
         raise ValueError(f"No examples in split {split!r}")
+    eval_kwargs: dict[str, Any] = {
+        "abstain_threshold": abstain_threshold,
+        "margin_threshold": margin_threshold,
+        "idk_cutoff": idk_cutoff,
+        "fallback_option": fallback_option,
+        "use_empirical_cutoffs": use_empirical_cutoffs,
+    }
     results, timings, amortized, rows = [], [], [], []
     process_start = time.process_time()
     start = time.perf_counter()
     for offset in range(0, len(selected), batch_size):
         chunk = selected[offset : offset + batch_size]
         chunk_start = time.perf_counter()
-        output = _evaluate(model, chunk)
+        output = _evaluate(model, chunk, **eval_kwargs)
         elapsed = (time.perf_counter() - chunk_start) * 1000
         timings.append(elapsed)
         if offset:
@@ -372,13 +463,15 @@ def run_benchmark(
         # Reversing options is only meaningful for free choices: rubric levels are
         # ordered and boolean statements have no option order.
         choice_cases = [case for case in selected if case.kind == "choice"]
+        choice_requests = [_request_for_case(case, model, **eval_kwargs) for case in choice_cases]
         permuted = model.choose_batch(
             [
-                case.to_request().model_copy(update={"choices": list(reversed(case.choices))})
-                for case in choice_cases
+                req.model_copy(update={"choices": list(reversed(req.choices))})
+                for req in choice_requests
+                if isinstance(req, DecisionRequest)
             ]
         )
-        repeated = _evaluate(model, selected)
+        repeated = _evaluate(model, selected, **eval_kwargs)
         if len(permuted) != len(choice_cases) or len(repeated) != len(rows):
             raise ValueError("Robustness result count mismatch")
         originals = [
@@ -530,11 +623,30 @@ def run_benchmark(
         "ranking": ranking_metrics([r for r in rows if r["target_ranking"]]),
         "ambiguity": {
             "count": len(ambiguous),
-            "abstention_rate": mean([r["abstained"] for r in ambiguous]) if ambiguous else None,
+            "abstention_rate": mean(
+                [bool(r["abstained"] or is_fallback_selected(r)) for r in ambiguous]
+            )
+            if ambiguous
+            else None,
+            "null_abstention_rate": mean([bool(r["abstained"]) for r in ambiguous])
+            if ambiguous
+            else None,
+            "fallback_rate": mean([is_fallback_selected(r) for r in ambiguous])
+            if ambiguous
+            else None,
             "mean_top_probability": mean([r["top_probability"] for r in ambiguous])
             if ambiguous
             else None,
-            "threshold": 0.55,
+            "abstain_threshold": abstain_threshold,
+            "margin_threshold": margin_threshold,
+            "idk_cutoff": idk_cutoff,
+            "fallback_choice": (
+                fallback_option.label
+                if isinstance(fallback_option, ChoiceOption)
+                else fallback_option
+            ),
+            "use_empirical_cutoffs": use_empirical_cutoffs,
+            "symmetric": True,
         },
         "performance": {
             "measurement": "end-to-end client-observed remote API"

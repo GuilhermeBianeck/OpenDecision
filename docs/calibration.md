@@ -182,6 +182,56 @@ is null without a profile; `normalized_probabilities` always retains the raw
 - `margin_threshold` is the minimum margin (`<` abstains; equality passes).
 - Either failed threshold causes `choice=null` and `abstained=true`.
 
+### Explicit fallback choices (`is_fallback=True`) and `idk_cutoff` renormalization
+
+When an application prefers an explicit fallback route (such as `"I don't know"`
+or `"escalate_to_human"`) over `choice=null`, declare at most one
+`ChoiceOption(..., is_fallback=True)` (or pass `idk_cutoff` alongside a
+canonical fallback label such as `"I don't know"`, `"idk"`, `"unknown"`,
+`"cannot determine"`, `"insufficient information"`, `"unsure"`, or `"abstain"`):
+
+```python
+result = model.choose(
+    state=state,
+    question="Which option would this person prefer?",
+    choices=[
+        "tea",
+        "coffee",
+        ChoiceOption(label="I don't know", is_fallback=True),
+    ],
+    idk_cutoff=0.50,
+)
+```
+
+Following H2O-Lightning `v2.0.6`'s IDK rule without injecting any virtual sink
+candidate (`K` is unchanged, `K = 255` never overflows single-pass BPE readout,
+and `K = 2` never silently shifts to `K = 3` temperature buckets):
+
+- `DecisionResult.probabilities` retains the honest calibrated (or normalized)
+  distribution over all `K` supplied options summing to `1.0`.
+- `result.metadata["non_fallback_probabilities"]` exposes the conditional
+  distribution renormalized across the `K - 1` real non-fallback options
+  (summing to `1.0`), together with `top_non_fallback_probability`,
+  `fallback_choice`, and `fallback_triggered`.
+- Whenever `top_non_fallback_probability < idk_cutoff`, fallback selection
+  triggers (`fallback_triggered=True`, `choice=fallback_choice`,
+  `abstained=False`), and `DecisionResult.consistent_result` permits the
+  declared `fallback_choice` even when its unconditioned probability is below
+  the top real candidate's while continuing to enforce argmax consistency for
+  every non-fallback selection.
+
+In `opendecision benchmark`, thresholds and fallback options apply
+**symmetrically** across all rows without inspecting `expected_abstain`. On
+`core.jsonl` (`split="test"`, 16 GB Apple M5, `lightning` `v2.0.6`), symmetric
+`--empirical-cutoffs` raises `96`-case ambiguous abstention to `89.58%` (`86/96`)
+with `0.00 pp` clean `objective` family coverage loss (`1.06 pp` on `variant="base"`),
+and symmetric `--fallback-choice "I don't know" --idk-cutoff 0.50`
+(`benchmarks/reports/lightning-abstention-test.json`) reaches `100.00%` (`96/96`)
+ambiguous fallback selection with `0.82 pp` clean `objective` family coverage
+loss (`0.46 pp` across `872` clean `objective + agent_control + verification`
+rows and `1.06 pp` on `variant="base"`), lifting pooled objective selective
+accuracy from `0.9465` to `0.9570`.
+
 Booleans expose the yes probability even when abstained (`value=null`). With
 statement scoring (`method: "statement"`), `unsupported` is the raw three-way
 neutral share `softmax([entailment, neutral, contradiction])[1]` and is separate

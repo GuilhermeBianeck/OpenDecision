@@ -27,6 +27,7 @@ from opendecision.schemas import (
     ChoiceOption,
     ChoiceQuestion,
     DecisionResult,
+    Probability,
     PublicModel,
     ScoreQuestion,
     ScoreResult,
@@ -95,10 +96,18 @@ class ChoiceSpec(PublicModel):
     type: Literal["choice"]
     instructions: JsonValue
     criteria: dict[str, JsonValue] = Field(min_length=2, max_length=MAX_OPTIONS)
+    fallback: str | None = None
+    idk_cutoff: Probability | None = None
 
     _instructions = field_validator("instructions")(
         classmethod(lambda cls, v: _text(v, "instructions") and v)
     )
+
+    @model_validator(mode="after")
+    def valid_fallback(self) -> ChoiceSpec:
+        if self.fallback is not None and self.fallback not in self.criteria:
+            raise ValueError("fallback must name an option in criteria")
+        return self
 
 
 class ScoreSpec(PublicModel):
@@ -161,6 +170,7 @@ class SystemOneRequest(PublicModel):
     state: StateValue
     model: str = Field(min_length=1)
     questions: dict[str, QuestionSpec] = Field(min_length=1)
+    idk_cutoff: Probability | None = None
     # Data URIs, a top-level field in the shared format; images found inside
     # ``state`` are moved here and replaced by ``[image N]``.
     images: list[str] = Field(default_factory=list)
@@ -237,7 +247,11 @@ def _statement(spec: NoulSpec) -> str:
     return "\n".join([statement, *clauses])
 
 
-def _to_question(spec: ChoiceSpec | ScoreSpec | NoulSpec) -> Any:
+def _to_question(
+    spec: ChoiceSpec | ScoreSpec | NoulSpec,
+    *,
+    default_idk_cutoff: float | None = None,
+) -> Any:
     if isinstance(spec, ChoiceSpec):
         return ChoiceQuestion(
             question=_text(spec.instructions, "instructions"),
@@ -245,9 +259,11 @@ def _to_question(spec: ChoiceSpec | ScoreSpec | NoulSpec) -> Any:
                 ChoiceOption(
                     label=label,
                     description=None if description is None else render(description).strip(),
+                    is_fallback=(spec.fallback == label),
                 )
                 for label, description in spec.criteria.items()
             ],
+            idk_cutoff=spec.idk_cutoff if spec.idk_cutoff is not None else default_idk_cutoff,
         )
     if isinstance(spec, ScoreSpec):
         return ScoreQuestion(
@@ -320,7 +336,9 @@ def answer(engine: DecisionModel, request: SystemOneRequest) -> SystemOneRespons
     """
     boxes = {k: s for k, s in request.questions.items() if isinstance(s, BoxSpec)}
     questions = {
-        key: _to_question(spec) for key, spec in request.questions.items() if key not in boxes
+        key: _to_question(spec, default_idk_cutoff=request.idk_cutoff)
+        for key, spec in request.questions.items()
+        if key not in boxes
     }
     if boxes and len(request.images) != 1:
         raise ValueError("box questions need exactly one image in the request")
