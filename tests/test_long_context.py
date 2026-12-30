@@ -134,7 +134,7 @@ def test_mlx_and_decision_mlx_fit_prompts_head_tail_prefix_and_error():
     from test_decoder import FakeTokenizer
 
     for model_name in ("qwen35", "lightning"):
-        backend = create_backend(model_name, max_length=110)
+        backend = create_backend(model_name, device="mps", max_length=110)
         assert isinstance(backend, (MLXDecoderBackend, DecisionMLXBackend))
         tok = FakeTokenizer()
         if model_name == "qwen35":
@@ -171,7 +171,7 @@ def test_head_tail_preserves_sec1_control_token_escaping_across_cut_boundaries()
     from test_security_escaping import RealisticControlTokenizer
 
     tok = RealisticControlTokenizer()
-    backend = create_backend("lightning", max_length=140)
+    backend = create_backend("lightning", device="mps", max_length=140)
     assert isinstance(backend, DecisionMLXBackend)
     backend._tokenizer = tok
 
@@ -390,16 +390,27 @@ def test_core_modules_have_zero_numpy_imports_and_work_with_numpy_blocked():
 def test_long_context_curve_clamps_max_length_and_matches_exact_filler(tmp_path):
     import long_context_curve as lcc
 
-    # 1. lightning context_limit is 16,384: lengths=[..., 32768, 65536] clamps cleanly to 16,384!
-    assert lcc.resolve_max_length("lightning", [2048, 8192, 16384, 32768, 65536]) == 16384
-    assert lcc.resolve_max_length("lightning", [2048, 4096]) == 4096
-    assert lcc.resolve_max_length("lightning", [32768, 65536], max_length=8192) == 8192
+    # 1. lightning context_limit is 16,384 on MLX (device="mps") and 32,768 on PyTorch (device="cuda"):
+    assert (
+        lcc.resolve_max_length("lightning", [2048, 8192, 16384, 32768, 65536], device="mps")
+        == 16384
+    )
+    assert (
+        lcc.resolve_max_length("lightning", [2048, 8192, 16384, 32768, 65536], device="cuda")
+        == 32768
+    )
+    assert lcc.resolve_max_length("lightning", [2048, 4096], device="mps") == 4096
+    assert (
+        lcc.resolve_max_length("lightning", [32768, 65536], max_length=8192, device="mps") == 8192
+    )
     assert lcc.resolve_max_length("qwen35", [2048, 32768, 65536]) == 32768
     assert lcc.resolve_max_length("demo", [32768, 65536]) is None
 
-    # Creating DecisionModel("lightning", max_length=resolve_max_length(...)) never crashes:
-    clamped = lcc.resolve_max_length("lightning", [2048, 8192, 16384, 32768, 65536])
-    lazy_lightning = DecisionModel("lightning", max_length=clamped, truncation="head_tail")
+    # Creating DecisionModel("lightning", device="mps", max_length=resolve_max_length(...)) never crashes:
+    clamped = lcc.resolve_max_length("lightning", [2048, 8192, 16384, 32768, 65536], device="mps")
+    lazy_lightning = DecisionModel(
+        "lightning", device="mps", max_length=clamped, truncation="head_tail"
+    )
     assert lazy_lightning.max_length == 16384
     assert lazy_lightning.truncation == "head_tail"
 
@@ -473,7 +484,7 @@ def test_fit_prompts_auto_reversal_rev_max_guard_and_mlx_pass2_overflow_guard():
                 return base + [self.vocabulary["A"]] * 28  # > 16-token delta!
             return base
 
-    backend = create_backend("lightning", max_length=135, permutations="auto")
+    backend = create_backend("lightning", device="mps", max_length=135, permutations="auto")
     assert isinstance(backend, DecisionMLXBackend)
     backend._tokenizer = _AsymmetricReversalTokenizer()
 

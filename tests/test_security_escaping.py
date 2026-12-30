@@ -532,7 +532,7 @@ def test_mlx_decoder_backend_escapes_before_apply_chat_template(monkeypatch: Any
 
 def test_decision_mlx_backend_escapes_all_fields(monkeypatch: Any) -> None:
     inner = RealisticControlTokenizer()
-    backend = create_backend("lightning")
+    backend = create_backend("lightning", device="mps")
     assert isinstance(backend, DecisionMLXBackend)
     backend._tokenizer = FakeMLXTokenizerWrapper(inner)
     backend._model = object()

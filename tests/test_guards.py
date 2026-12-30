@@ -64,7 +64,7 @@ def model(**by_statement):
 def _spy_decision_mlx_backend(*, two_way: bool = True) -> DecisionMLXBackend:
     from types import SimpleNamespace
 
-    backend = create_backend("lightning", two_way=two_way)
+    backend = create_backend("lightning", device="mps", two_way=two_way)
     assert isinstance(backend, DecisionMLXBackend)
     tok = _WordTokenizer()
     layers = [

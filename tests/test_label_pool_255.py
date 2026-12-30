@@ -384,7 +384,7 @@ def test_mlx_and_vision_backends_k255_single_pass_surface_variant_logsumexp(
     vocab_logits[tok.vocab[" ζ"]] = 6.0
 
     # 1) DecisionMLXBackend._run_group single-pass K=255:
-    mlx_backend = create_backend("lightning")
+    mlx_backend = create_backend("lightning", device="mps")
     assert isinstance(mlx_backend, DecisionMLXBackend)
     mlx_backend._tokenizer = tok
     mlx_backend._readout = readout

@@ -670,19 +670,19 @@ def test_pytorch_decoder_two_way_kv_invariant_probe_and_4096_fallback() -> None:
 def test_catalog_enables_v2_0_6_lightning_two_way_and_honors_explicit_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    lightning = create_backend("lightning")
+    lightning = create_backend("lightning", device="mps")
     assert isinstance(lightning, DecisionMLXBackend)
     assert lightning.two_way is True
     assert lightning.prompt_format == "cygnet-trimmed-v2"
     assert backend_options("lightning")["two_way"] is True
     assert backend_options("lightning")["prompt_format"] == "cygnet-trimmed-v2"
 
-    explicit_override = create_backend("lightning", two_way=False)
+    explicit_override = create_backend("lightning", device="mps", two_way=False)
     assert explicit_override.two_way is False
 
     patched_spec = {**MODEL_SPECS["lightning"], "two_way": False}
     monkeypatch.setitem(MODEL_SPECS, "lightning", patched_spec)
-    assert create_backend("lightning").two_way is False
+    assert create_backend("lightning", device="mps").two_way is False
 
     with pytest.raises(BackendError, match="two_way must be a boolean"):
         create_backend("decoder", two_way="yes")  # type: ignore[arg-type]
@@ -910,7 +910,7 @@ def test_real_mlx_lm_qwen3_and_qwen3_5_two_way_and_probe_latency() -> None:
         False,
     ]
 
-    b_q35 = create_backend("lightning", two_way=True)
+    b_q35 = create_backend("lightning", device="mps", two_way=True)
     assert isinstance(b_q35, DecisionMLXBackend)
     b_q35._mx = mx
     b_q35._lm = q35_lm

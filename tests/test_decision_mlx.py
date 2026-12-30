@@ -34,14 +34,14 @@ class Characters:
 
 @pytest.fixture
 def backend():
-    value = create_backend("lightning", prompt_format="record-question-options-v1")
+    value = create_backend("lightning", device="mps", prompt_format="record-question-options-v1")
     assert isinstance(value, DecisionMLXBackend)
     value._tokenizer = Characters()
     return value
 
 
 def test_the_alias_and_catalog_entry_resolve():
-    assert create_backend("h2o").model_id == MODEL_SPECS["lightning"]["model_id"]
+    assert create_backend("h2o", device="mps").model_id == MODEL_SPECS["lightning"]["model_id"]
 
 
 def test_options_follow_the_training_layout(backend):
@@ -66,19 +66,19 @@ def test_the_prompt_closes_thinking_with_empty_prefill(backend):
 
 
 def test_long_states_are_kept_by_default():
-    assert create_backend("lightning").max_length == 8192
-    assert create_backend("lightning", max_length=2048).max_length == 2048
+    assert create_backend("lightning", device="mps").max_length == 8192
+    assert create_backend("lightning", device="mps", max_length=2048).max_length == 2048
 
 
 def test_labels_use_empty_prefix_and_empty_prefill():
     assert PREFILL == ""
     assert DecisionMLXBackend.label_prefix == ""
-    assert create_backend("lightning").max_options == 255
+    assert create_backend("lightning", device="mps").max_options == 255
 
 
 def test_cygnet_trimmed_v2_prompt_contract():
     assert hashlib.sha256(SYSTEM_V2.encode("utf-8")).hexdigest()[:12] == "b9dc99c97a06"
-    v2 = create_backend("lightning", prompt_format="cygnet-trimmed-v2")
+    v2 = create_backend("lightning", device="mps", prompt_format="cygnet-trimmed-v2")
     assert isinstance(v2, DecisionMLXBackend)
     v2._tokenizer = Characters()
     request = DecisionRequest(
@@ -115,11 +115,11 @@ def test_cygnet_trimmed_v2_prompt_contract():
     assert v2.metadata["prompt_format"] == "cygnet-trimmed-v2"
     assert v2.metadata["statement_options"] == list(STATEMENT_OPTIONS_V2)
     with pytest.raises(BackendError, match="prompt_format"):
-        create_backend("lightning", prompt_format="unknown-v3")
+        create_backend("lightning", device="mps", prompt_format="unknown-v3")
 
 
 def test_cygnet_trimmed_v2_statements_and_score_rubrics(monkeypatch):
-    v2 = create_backend("lightning", prompt_format="cygnet-trimmed-v2")
+    v2 = create_backend("lightning", device="mps", prompt_format="cygnet-trimmed-v2")
     assert isinstance(v2, DecisionMLXBackend)
     v2._tokenizer = Characters()
     monkeypatch.setattr(v2, "load", lambda: None)
@@ -185,7 +185,7 @@ def test_cygnet_trimmed_v2_statements_and_score_rubrics(monkeypatch):
         [f"Severity?\n\nA. Minor\nB. Major\n\n{ASK_V2}"],
     )
     # Legacy v1 metadata check:
-    v1 = create_backend("lightning", prompt_format="record-question-options-v1")
+    v1 = create_backend("lightning", device="mps", prompt_format="record-question-options-v1")
     assert v1.metadata["statement_options"] == list(STATEMENT_OPTIONS)
 
 
@@ -196,7 +196,7 @@ def test_saif_di_v1_prompt_contract_and_false_first_statements(monkeypatch):
         SYSTEM_SAIF_V1,
     )
 
-    saif = create_backend("saif")
+    saif = create_backend("saif", device="mps")
     assert isinstance(saif, DecisionMLXBackend)
     assert saif.prompt_format == "saif-di-v1"
     assert saif.two_way is True
@@ -310,9 +310,9 @@ def test_the_vision_backend_is_its_own_opt_in_alias():
     backend = create_backend("lightning_vision")
     assert isinstance(backend, VisionDecisionBackend)
     assert backend.supports_images and not getattr(
-        create_backend("lightning"), "supports_images", False
+        create_backend("lightning", device="mps"), "supports_images", False
     )
-    assert backend.model_id == create_backend("lightning").model_id
+    assert backend.model_id == create_backend("lightning", device="mps").model_id
     with pytest.raises(BackendError, match="Order averaging"):
         create_backend("lightning_vision", permutations=2)
 
@@ -1107,7 +1107,7 @@ def test_cached_lightning_tokenizer_matches_24_probe_v206_contract():
 
 
 def test_cygnet_v2_leading_and_trailing_whitespace_parity_across_mlx_and_pytorch():
-    mlx_v2 = create_backend("lightning", prompt_format="cygnet-trimmed-v2")
+    mlx_v2 = create_backend("lightning", device="mps", prompt_format="cygnet-trimmed-v2")
     pt_v2 = create_backend("lightning_torch", device="cpu", prompt_format="cygnet-trimmed-v2")
     assert isinstance(mlx_v2, DecisionMLXBackend)
     mlx_v2._tokenizer = Characters()
@@ -1139,7 +1139,7 @@ def test_saif_wide_labels_on_cached_qwen35_saif_tokenizer_and_k26_bit_identity()
     from opendecision.backends.decision_mlx import SAIF_WIDE_LABELS, WIDE_LABELS
     from opendecision.backends.decoder import LETTERS, build_label_readout
 
-    saif_mlx = create_backend("saif")
+    saif_mlx = create_backend("saif", device="mps")
     saif_pt = create_backend("saif_torch", device="cpu")
     assert saif_mlx.labels == SAIF_WIDE_LABELS
     assert saif_pt.labels == SAIF_WIDE_LABELS

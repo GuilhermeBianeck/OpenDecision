@@ -79,7 +79,7 @@ def test_lightning_ships_a_profile_and_uses_it_by_default():
     profile = CalibrationProfile.load(BUNDLED_PROFILES / "lightning.json")
     assert profile.backend == "lightning"
     _assert_decoupled_guarded_profile(profile)
-    model = DecisionModel("lightning")
+    model = DecisionModel("lightning", device="mps")
     assert model.calibration is not None
     assert model.calibration.temperatures == profile.temperatures
     assert model.calibration.statement_temperature == profile.statement_temperature
@@ -95,11 +95,11 @@ def test_saif_ships_a_profile_and_uses_it_by_default():
     assert profile.max_length == 8192
     assert profile.precision == "q4"
     _assert_decoupled_guarded_profile(profile)
-    model = DecisionModel("saif")
+    model = DecisionModel("saif", device="mps")
     assert model.calibration is not None
     assert model.calibration.temperatures == profile.temperatures
-    assert DecisionModel("saif", max_length=2048).calibration is None
-    assert DecisionModel("saif", calibration=False).calibration is None
+    assert DecisionModel("saif", device="mps", max_length=2048).calibration is None
+    assert DecisionModel("saif", device="mps", calibration=False).calibration is None
 
 
 def test_largha_ships_profiles_across_devices_without_t2_collapse():
@@ -144,25 +144,30 @@ def test_bundled_profile_no_torch_fallback_and_decoder_option_guards(monkeypatch
     assert base_no_torch.calibration.precision == "bfloat16"
 
     # 2. Non-default two_way, prompt_format, or reread_below skips the shipped bundled profile.
-    assert DecisionModel("lightning", two_way=False).calibration is None
+    assert DecisionModel("lightning", device="mps", two_way=False).calibration is None
     assert (
-        DecisionModel("lightning", prompt_format="record-question-options-v1").calibration is None
+        DecisionModel(
+            "lightning", device="mps", prompt_format="record-question-options-v1"
+        ).calibration
+        is None
     )
-    assert DecisionModel("lightning", reread_below=0.80).calibration is None
+    assert DecisionModel("lightning", device="mps", reread_below=0.80).calibration is None
 
     # 3. Explicit calibration=... profile rejects mismatched fixed multi-order permutations.
     lightning_path = BUNDLED_PROFILES / "lightning.json"
     with pytest.raises(CalibrationError, match="permutations"):
-        DecisionModel("lightning", permutations=2, calibration=lightning_path)
+        DecisionModel("lightning", device="mps", permutations=2, calibration=lightning_path)
     assert (
-        DecisionModel("lightning", permutations="auto", calibration=lightning_path).calibration
+        DecisionModel(
+            "lightning", device="mps", permutations="auto", calibration=lightning_path
+        ).calibration
         is not None
     )
 
 
 def test_a_different_context_or_an_explicit_opt_out_runs_uncalibrated():
-    assert DecisionModel("lightning", max_length=2048).calibration is None
-    assert DecisionModel("lightning", calibration=False).calibration is None
+    assert DecisionModel("lightning", device="mps", max_length=2048).calibration is None
+    assert DecisionModel("lightning", device="mps", calibration=False).calibration is None
 
 
 def test_backends_without_a_shipped_profile_are_unchanged():

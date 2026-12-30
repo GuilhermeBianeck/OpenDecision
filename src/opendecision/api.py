@@ -235,6 +235,9 @@ class DecisionModel:
         self._lock = threading.Lock()
         if self.calibration is not None:
             if not self._used_bundled_profile:
+                # Reject non-precision mismatches (backend/model/revision/max_length/permutations)
+                # before loading heavy model weights just to resolve precision.
+                self._verify_calibration_identity(allow_unresolved_precision=True)
                 # An explicit profile is bound to the precision actually used, which resolves with
                 # the device, so load now rather than compare against an unresolved None.
                 if getattr(self.backend, "precision", "") is None:

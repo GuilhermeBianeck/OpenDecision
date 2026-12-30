@@ -36,8 +36,8 @@ from opendecision.schemas import DecisionRequest
 
 def test_decoders_accept_order_averaging():
     assert {"decoder", "qwen35", "lightning"} <= DECODERS
-    assert create_backend("lightning", permutations=3).permutations == 3
-    auto_backend = create_backend("lightning", permutations="auto", order_cutoff=0.35)
+    assert create_backend("lightning", device="mps", permutations=3).permutations == 3
+    auto_backend = create_backend("lightning", device="mps", permutations="auto", order_cutoff=0.35)
     assert auto_backend.permutations == "auto"
     assert auto_backend.order_cutoff == pytest.approx(0.35)
     assert DEFAULT_ORDER_CUTOFF == pytest.approx(0.35)
@@ -63,10 +63,10 @@ def test_order_invariant_backends_reject_it_clearly():
 
 
 def test_averaging_disables_a_shipped_single_order_profile():
-    assert DecisionModel("lightning").calibration is not None
-    assert DecisionModel("lightning", permutations=2).calibration is None
+    assert DecisionModel("lightning", device="mps").calibration is not None
+    assert DecisionModel("lightning", device="mps", permutations=2).calibration is None
     # Margin-gated "auto" keeps single-order scores on confident fast-path decisions & statements.
-    assert DecisionModel("lightning", permutations="auto").calibration is not None
+    assert DecisionModel("lightning", device="mps", permutations="auto").calibration is not None
 
 
 def test_cli_flag_reaches_the_backend():
@@ -270,7 +270,7 @@ def test_one_way_shared_kv_prefix_encoded_once_on_pytorch_and_mlx(monkeypatch):
                 return out
             return _ToyMX.logsumexp(val)
 
-    tree_backend = create_backend("lightning", two_way=False, permutations=3)
+    tree_backend = create_backend("lightning", device="mps", two_way=False, permutations=3)
     assert isinstance(tree_backend, DecisionMLXBackend)
     word_tok = _WordTokenizer()
     layers = [
@@ -488,6 +488,7 @@ def _make_position_biased_decision_mlx(
     """Build a two-way DecisionMLXBackend stand-in with tunable option strength + slot-0 bias."""
     backend = create_backend(
         "lightning",
+        device="mps",
         two_way=True,
         permutations=permutations,
         order_cutoff=order_cutoff,
@@ -660,6 +661,7 @@ def _make_order_and_reread_backends(
     """Build paired MLX and PyTorch decoder stand-ins with identical slot-0 bias & reread logits."""
     mlx_b = create_backend(
         "lightning",
+        device="mps",
         two_way=two_way,
         permutations=permutations,
         order_cutoff=order_cutoff,

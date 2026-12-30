@@ -103,13 +103,14 @@ def resolve_max_length(
     model_name: str,
     lengths: Sequence[int],
     max_length: int | None = None,
+    device: str = "auto",
 ) -> int | None:
     """Clamp ``max(lengths)`` to the backend's audited ``context_limit`` when omitted."""
     if max_length is not None:
         return max_length
     if not lengths:
         return None
-    resolved = default_model() if model_name == "auto" else _resolve_name(model_name)
+    resolved = default_model(device) if model_name == "auto" else _resolve_name(model_name, device)
     spec = MODEL_SPECS.get(resolved)
     if spec is None or "context_limit" not in spec:
         return None

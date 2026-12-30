@@ -45,6 +45,7 @@ def _make_tunable_decision_mlx(
     """Build a DecisionMLXBackend stand-in with distinct controllable pass-1 and pass-2 distributions."""
     backend = create_backend(
         "lightning",
+        device="mps",
         prompt_format=prompt_format,
         two_way=two_way,
         max_length=max_length,
@@ -121,12 +122,12 @@ def test_reread_option_validation_cli_and_catalog_overrides(
     # Catalog spec propagation + explicit None/0.0 override:
     patched = {**MODEL_SPECS["lightning"], "reread_below": 0.90, "reread_max_tokens": 1800}
     monkeypatch.setitem(MODEL_SPECS, "lightning", patched)
-    auto_b = create_backend("lightning")
+    auto_b = create_backend("lightning", device="mps")
     assert auto_b.reread_below == pytest.approx(0.90)
     assert auto_b.reread_max_tokens == 1800
-    disabled_none = DecisionModel("lightning", reread_below=None, calibration=False)
+    disabled_none = DecisionModel("lightning", device="mps", reread_below=None, calibration=False)
     assert disabled_none.backend.reread_below is None
-    disabled_zero = DecisionModel("lightning", reread_below=0.0, calibration=False)
+    disabled_zero = DecisionModel("lightning", device="mps", reread_below=0.0, calibration=False)
     assert disabled_zero.backend.reread_below is None
 
     # CLI flags reach DecisionModel and serve parser:
