@@ -113,6 +113,16 @@ def _model_options(parser: argparse.ArgumentParser) -> None:
         help="Maximum first-pass prompt tokens eligible for conditional re-read (default: 2000)",
     )
     parser.add_argument(
+        "--image-reread-below",
+        type=float,
+        default=None,
+        metavar="P",
+        help=(
+            "Vision backends: re-read images at 3.28 MP and average probabilities when "
+            "first-pass top probability is below P (default: 0.80 on lightning_vision; 0 disables)"
+        ),
+    )
+    parser.add_argument(
         "--precision",
         default=None,
         choices=("float32", "float16", "bfloat16"),
@@ -346,6 +356,8 @@ def _load_model(args: argparse.Namespace, *, name: str | None = None):
         extra["reread_below"] = args.reread_below
     if getattr(args, "reread_max_tokens", None) is not None:
         extra["reread_max_tokens"] = args.reread_max_tokens
+    if getattr(args, "image_reread_below", None) is not None:
+        extra["image_reread_below"] = args.image_reread_below
     return DecisionModel(
         chosen,
         task=None if chosen is not None else getattr(args, "task", None),
@@ -1053,6 +1065,8 @@ def run(args: argparse.Namespace) -> Any:
             serve_extra["reread_below"] = args.reread_below
         if getattr(args, "reread_max_tokens", None) is not None:
             serve_extra["reread_max_tokens"] = args.reread_max_tokens
+        if getattr(args, "image_reread_below", None) is not None:
+            serve_extra["image_reread_below"] = args.image_reread_below
         app = create_app(
             args.model,
             args.device,

@@ -226,6 +226,7 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "memory_bytes": 4_020_000_000,
         "context_limit": 16384,
         "prompt_format": "cygnet-trimmed-v2",
+        "image_reread_below": 0.80,
         "description": (
             "lightning with its vision tower, through mlx-vlm: images in the state; experimental."
         ),
@@ -254,6 +255,7 @@ OPTIONAL_BACKEND_KEYS = (
     "order_cutoff",
     "reread_below",
     "reread_max_tokens",
+    "image_reread_below",
 )
 
 

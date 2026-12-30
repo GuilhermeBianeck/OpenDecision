@@ -211,6 +211,7 @@ DECODERS = frozenset(
 def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> DecisionBackend:
     """Construct a lazy backend; auto selects by platform and free memory."""
     from opendecision.backends.decoder import validate_order_options, validate_reread_options
+    from opendecision.backends.vision_mlx import validate_image_reread_below
 
     if name == "auto":
         resolved = default_model(device)
@@ -247,6 +248,15 @@ def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> D
             kwargs = {
                 k: v for k, v in kwargs.items() if k not in {"reread_below", "reread_max_tokens"}
             }
+    if "image_reread_below" in kwargs:
+        resolved_img_reread = validate_image_reread_below(kwargs.get("image_reread_below"))
+        if resolved_img_reread is not None and resolved != "lightning_vision":
+            raise BackendError(
+                "Adaptive image re-read applies to vision backends (lightning_vision); "
+                f"{resolved} does not read images."
+            )
+        if resolved != "lightning_vision":
+            kwargs = {k: v for k, v in kwargs.items() if k != "image_reread_below"}
     if resolved == "onnx":
         from opendecision.backends.onnx import OnnxBackend
 

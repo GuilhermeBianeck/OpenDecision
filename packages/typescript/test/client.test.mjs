@@ -184,3 +184,54 @@ test("routes OpenAI /v1/decisions requests and parses typed responses and errors
     return true;
   });
 });
+
+test("serializes named image assets maps across systemone, decisions, and choose", async () => {
+  const calls = [];
+  const client = new OpenDecision({
+    fetch: async (url, options) => {
+      calls.push({url, options});
+      return new Response(JSON.stringify({ok: true}), {status: 200});
+    },
+  });
+  const pngB64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const assets = Object.fromEntries(
+    Array.from({length: 8}, (_, i) => [
+      `IMG_${i + 1}`,
+      {type: "image", format: "png", data_base64: pngB64},
+    ]),
+  );
+
+  await client.systemone({
+    state: {panel_a: "IMG_1", summary: "Compare [IMG_1] through [IMG_8]"},
+    model: "lightning_vision",
+    assets,
+    questions: {
+      status: {type: "choice", instructions: "Inspect IMG_1", criteria: {healthy: "ok", degraded: "alert"}},
+    },
+  });
+  await client.decisions({
+    model: "lightning_vision",
+    input: "Compare [IMG_1] and {{IMG_2}}",
+    assets: {
+      IMG_1: {type: "image", format: "png", data_base64: pngB64},
+      IMG_2: {type: "image", format: "webp", data: pngB64},
+    },
+    questions: [{id: "same", type: "predicate", statement: "IMG_1 matches IMG_2."}],
+  });
+  await client.choose({
+    state: "Receipt: [IMG_1]",
+    question: "Department for IMG_1?",
+    choices: ["meals", "travel"],
+    assets: {IMG_1: {type: "image", format: "png", data_base64: pngB64}},
+  });
+
+  assert.deepEqual(calls.map(c => new URL(c.url).pathname), [
+    "/v1/systemone",
+    "/v1/decisions",
+    "/v1/decide",
+  ]);
+  assert.equal(Object.keys(JSON.parse(calls[0].options.body).assets).length, 8);
+  assert.deepEqual(Object.keys(JSON.parse(calls[1].options.body).assets), ["IMG_1", "IMG_2"]);
+  assert.equal(JSON.parse(calls[2].options.body).assets.IMG_1.format, "png");
+});

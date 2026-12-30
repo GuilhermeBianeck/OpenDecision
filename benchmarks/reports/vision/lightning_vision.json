@@ -1,21 +1,27 @@
 {
   "model": "lightning_vision",
+  "model_id": "Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit",
+  "revision": "bc1df1f5d81834489f2c6ff1dc6cd2c02412d702",
+  "max_images": 8,
+  "max_image_pixels": 1638400,
+  "high_res_max_pixels": 3276800,
+  "image_reread_below": 0.8,
   "images": 24,
   "accuracy": {
     "shape": 1.0,
     "colour": 1.0,
-    "count": 0.9583333333333334,
+    "count": 1.0,
     "more": 0.9583333333333334
   },
   "latency_ms_per_image": {
-    "p50": 2089.052208499197
+    "p50": 1884.0816669398919
   },
   "rows": [
     {
       "shape": "circle",
       "colour": "red",
       "count": 1,
-      "latency_ms": 5160.48208400025,
+      "latency_ms": 4990.707624936476,
       "correct": {
         "shape": true,
         "colour": true,
@@ -27,7 +33,7 @@
       "shape": "square",
       "colour": "blue",
       "count": 4,
-      "latency_ms": 2037.559374999546,
+      "latency_ms": 1834.29554104805,
       "correct": {
         "shape": true,
         "colour": true,
@@ -39,11 +45,11 @@
       "shape": "square",
       "colour": "red",
       "count": 3,
-      "latency_ms": 1990.4715419979766,
+      "latency_ms": 1887.3530419077724,
       "correct": {
         "shape": true,
         "colour": true,
-        "count": false,
+        "count": true,
         "more": true
       }
     },
@@ -51,7 +57,7 @@
       "shape": "square",
       "colour": "green",
       "count": 2,
-      "latency_ms": 1998.229958997399,
+      "latency_ms": 1864.1290409723297,
       "correct": {
         "shape": true,
         "colour": true,
@@ -63,7 +69,7 @@
       "shape": "square",
       "colour": "green",
       "count": 3,
-      "latency_ms": 1996.4154589979444,
+      "latency_ms": 1850.5591659341007,
       "correct": {
         "shape": true,
         "colour": true,
@@ -75,7 +81,7 @@
       "shape": "square",
       "colour": "blue",
       "count": 2,
-      "latency_ms": 2009.4796669945936,
+      "latency_ms": 1853.9429160300642,
       "correct": {
         "shape": true,
         "colour": true,
@@ -87,7 +93,7 @@
       "shape": "triangle",
       "colour": "green",
       "count": 2,
-      "latency_ms": 2008.102042003884,
+      "latency_ms": 1842.9498750483617,
       "correct": {
         "shape": true,
         "colour": true,
@@ -99,7 +105,7 @@
       "shape": "triangle",
       "colour": "blue",
       "count": 3,
-      "latency_ms": 2042.8171250023297,
+      "latency_ms": 1862.5534159364179,
       "correct": {
         "shape": true,
         "colour": true,
@@ -111,7 +117,7 @@
       "shape": "circle",
       "colour": "blue",
       "count": 4,
-      "latency_ms": 2039.1677079969668,
+      "latency_ms": 1862.2362919850275,
       "correct": {
         "shape": true,
         "colour": true,
@@ -123,7 +129,7 @@
       "shape": "circle",
       "colour": "blue",
       "count": 2,
-      "latency_ms": 2085.4382079996867,
+      "latency_ms": 1846.3404999347404,
       "correct": {
         "shape": true,
         "colour": true,
@@ -135,7 +141,7 @@
       "shape": "circle",
       "colour": "green",
       "count": 3,
-      "latency_ms": 2067.5789580054698,
+      "latency_ms": 1876.5971660614014,
       "correct": {
         "shape": true,
         "colour": true,
@@ -147,7 +153,7 @@
       "shape": "square",
       "colour": "red",
       "count": 2,
-      "latency_ms": 2088.643292001507,
+      "latency_ms": 1885.8066250104457,
       "correct": {
         "shape": true,
         "colour": true,
@@ -159,7 +165,7 @@
       "shape": "triangle",
       "colour": "green",
       "count": 4,
-      "latency_ms": 2084.7608749973006,
+      "latency_ms": 1883.7059169309214,
       "correct": {
         "shape": true,
         "colour": true,
@@ -171,7 +177,7 @@
       "shape": "circle",
       "colour": "red",
       "count": 2,
-      "latency_ms": 2100.932000001194,
+      "latency_ms": 1877.1632499992847,
       "correct": {
         "shape": true,
         "colour": true,
@@ -183,7 +189,7 @@
       "shape": "triangle",
       "colour": "blue",
       "count": 1,
-      "latency_ms": 2092.6509170021745,
+      "latency_ms": 1887.664334033616,
       "correct": {
         "shape": true,
         "colour": true,
@@ -195,7 +201,7 @@
       "shape": "square",
       "colour": "green",
       "count": 4,
-      "latency_ms": 2101.13254099997,
+      "latency_ms": 1890.3883750317618,
       "correct": {
         "shape": true,
         "colour": true,
@@ -207,7 +213,7 @@
       "shape": "circle",
       "colour": "green",
       "count": 1,
-      "latency_ms": 2105.1926250001998,
+      "latency_ms": 1949.566917028278,
       "correct": {
         "shape": true,
         "colour": true,
@@ -219,7 +225,7 @@
       "shape": "circle",
       "colour": "red",
       "count": 4,
-      "latency_ms": 2106.845959002385,
+      "latency_ms": 1904.2428330285475,
       "correct": {
         "shape": true,
         "colour": true,
@@ -231,7 +237,7 @@
       "shape": "square",
       "colour": "green",
       "count": 1,
-      "latency_ms": 2103.5229999979492,
+      "latency_ms": 1897.5232919910923,
       "correct": {
         "shape": true,
         "colour": true,
@@ -243,7 +249,7 @@
       "shape": "triangle",
       "colour": "red",
       "count": 4,
-      "latency_ms": 2094.3785830022534,
+      "latency_ms": 1893.605750054121,
       "correct": {
         "shape": true,
         "colour": true,
@@ -255,7 +261,7 @@
       "shape": "circle",
       "colour": "blue",
       "count": 1,
-      "latency_ms": 2101.778000003833,
+      "latency_ms": 1886.7214169586077,
       "correct": {
         "shape": true,
         "colour": true,
@@ -267,7 +273,7 @@
       "shape": "triangle",
       "colour": "green",
       "count": 1,
-      "latency_ms": 2100.2382500009844,
+      "latency_ms": 1889.0012499177828,
       "correct": {
         "shape": true,
         "colour": true,
@@ -279,7 +285,7 @@
       "shape": "circle",
       "colour": "blue",
       "count": 3,
-      "latency_ms": 2101.5579999948386,
+      "latency_ms": 1865.6249169725925,
       "correct": {
         "shape": true,
         "colour": true,
@@ -291,7 +297,7 @@
       "shape": "square",
       "colour": "blue",
       "count": 3,
-      "latency_ms": 2089.4611249968875,
+      "latency_ms": 1884.4574169488624,
       "correct": {
         "shape": true,
         "colour": true,
@@ -300,5 +306,5 @@
       }
     }
   ],
-  "peak_memory_bytes": 4017194172
+  "peak_memory_bytes": 3873868403
 }

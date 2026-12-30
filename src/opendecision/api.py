@@ -55,6 +55,7 @@ def _pass_metadata(
     reread_tokens: int = 0,
     orders_evaluated: int = 1,
     order_tokens: int = 0,
+    image_reread: int | str | None = None,
 ) -> dict[str, object]:
     meta: dict[str, object] = {
         "truncated": was_truncated,
@@ -65,6 +66,8 @@ def _pass_metadata(
         meta["reread_input_tokens"] = reread_tokens
     if order_tokens > 0:
         meta["order_averaging_input_tokens"] = order_tokens
+    if image_reread is not None:
+        meta["image_reread"] = image_reread
     return meta
 
 
@@ -92,6 +95,7 @@ class DecisionModel:
         order_cutoff: float | None = _UNSET,
         reread_below: float | None = _UNSET,
         reread_max_tokens: int | None = _UNSET,
+        image_reread_below: float | None = _UNSET,
         **backend_options: object,
     ) -> None:
         """``max_length=None`` uses the model's context, capped at 2048 tokens.
@@ -100,6 +104,7 @@ class DecisionModel:
         question shape; see :mod:`opendecision.routing` for the table and its evidence.
         """
         from .backends.decoder import validate_order_options, validate_reread_options
+        from .backends.vision_mlx import validate_image_reread_below
         from .registry import create_backend
         from .routing import recommend
 
@@ -123,6 +128,9 @@ class DecisionModel:
                 backend_options = {**backend_options, "reread_below": reread_below}
             if reread_max_tokens is not _UNSET:
                 backend_options = {**backend_options, "reread_max_tokens": reread_max_tokens}
+        if image_reread_below is not _UNSET:
+            validate_image_reread_below(image_reread_below)
+            backend_options = {**backend_options, "image_reread_below": image_reread_below}
         if name is not None and task is not None:
             raise ValueError("Pass either name or task, not both")
         self.task = task
@@ -233,6 +241,12 @@ class DecisionModel:
             return [int(value) for value in values]
         return [default] * expected
 
+    def _any_flags(self, attr: str, expected: int, *, default: Any = None) -> list[Any]:
+        values = getattr(self.backend, attr, None)
+        if isinstance(values, list) and len(values) == expected:
+            return list(values)
+        return [default] * expected
+
     def choose(
         self,
         *,
@@ -244,20 +258,24 @@ class DecisionModel:
         idk_cutoff: float | None = None,
         include_raw_scores: bool = False,
         images: list[str] | None = None,
+        assets: dict[str, Any] | None = None,
         truncation: TruncationMode | None = None,
     ) -> DecisionResult:
         """Score choices; abstain below either optional probability or margin threshold."""
-        request = DecisionRequest(
-            state=state,
-            question=question,
-            choices=choices,
-            abstain_threshold=abstain_threshold,
-            margin_threshold=margin_threshold,
-            idk_cutoff=idk_cutoff,
-            include_raw_scores=include_raw_scores,
-            truncation=truncation,
-            images=images or [],
-        )
+        payload: dict[str, Any] = {
+            "state": state,
+            "question": question,
+            "choices": choices,
+            "abstain_threshold": abstain_threshold,
+            "margin_threshold": margin_threshold,
+            "idk_cutoff": idk_cutoff,
+            "include_raw_scores": include_raw_scores,
+            "truncation": truncation,
+            "images": images or [],
+        }
+        if assets is not None:
+            payload["assets"] = assets
+        request = DecisionRequest.model_validate(payload)
         return self.choose_batch([request])[0]
 
     def choose_batch(self, requests: list[DecisionRequest]) -> list[DecisionResult]:
@@ -283,6 +301,7 @@ class DecisionModel:
             orders_flags = self._int_flags("_last_orders", len(validated), default=1)
             reread_tokens = self._int_flags("_last_reread_tokens", len(validated), default=0)
             order_tokens = self._int_flags("_last_order_tokens", len(validated), default=0)
+            image_rereads = self._any_flags("_last_image_reread", len(validated), default=None)
             elapsed_ms = (time.perf_counter() - started) * 1000
             return [
                 self._result(
@@ -297,9 +316,19 @@ class DecisionModel:
                         extra_tok,
                         orders_evaluated=orders,
                         order_tokens=ord_tok,
+                        image_reread=img_reread,
                     ),
                 )
-                for request, row, was_truncated, passes, orders, extra_tok, ord_tok in zip(
+                for (
+                    request,
+                    row,
+                    was_truncated,
+                    passes,
+                    orders,
+                    extra_tok,
+                    ord_tok,
+                    img_reread,
+                ) in zip(
                     validated,
                     rows,
                     truncated_flags,
@@ -307,6 +336,7 @@ class DecisionModel:
                     orders_flags,
                     reread_tokens,
                     order_tokens,
+                    image_rereads,
                 )
             ]
 
@@ -562,6 +592,8 @@ class DecisionModel:
         abstain_threshold: float | None = None,
         margin_threshold: float | None = None,
         unsupported_threshold: float | None = None,
+        images: list[str] | None = None,
+        assets: dict[str, Any] | None = None,
         truncation: TruncationMode | None = None,
     ) -> BooleanResult:
         """Return an independent yes/no decision with yes probability.
@@ -572,14 +604,18 @@ class DecisionModel:
         ``unsupported_threshold`` abstains above it. Other backends score a
         two-way ``yes``/``no`` choice and cannot honour ``unsupported_threshold``.
         """
-        request = StatementRequest(
-            state=state,
-            statement=question,
-            abstain_threshold=abstain_threshold,
-            margin_threshold=margin_threshold,
-            unsupported_threshold=unsupported_threshold,
-            truncation=truncation,
-        )
+        payload: dict[str, Any] = {
+            "state": state,
+            "statement": question,
+            "abstain_threshold": abstain_threshold,
+            "margin_threshold": margin_threshold,
+            "unsupported_threshold": unsupported_threshold,
+            "truncation": truncation,
+            "images": images or [],
+        }
+        if assets is not None:
+            payload["assets"] = assets
+        request = StatementRequest.model_validate(payload)
         return self.statement_batch([request])[0]
 
     def statement_batch(self, requests: list[StatementRequest]) -> list[BooleanResult]:
@@ -616,6 +652,9 @@ class DecisionModel:
                 order_tokens = self._int_flags(
                     "_last_order_tokens", len(choice_requests), default=0
                 )
+                image_rereads = self._any_flags(
+                    "_last_image_reread", len(choice_requests), default=None
+                )
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 decisions = [
                     self._build_decision(
@@ -641,9 +680,19 @@ class DecisionModel:
                             extra_tok,
                             orders_evaluated=orders,
                             order_tokens=ord_tok,
+                            image_reread=img_reread,
                         ),
                     )
-                    for req, row, was_truncated, passes, orders, extra_tok, ord_tok in zip(
+                    for (
+                        req,
+                        row,
+                        was_truncated,
+                        passes,
+                        orders,
+                        extra_tok,
+                        ord_tok,
+                        img_reread,
+                    ) in zip(
                         choice_requests,
                         rows,
                         truncated_flags,
@@ -651,6 +700,7 @@ class DecisionModel:
                         orders_flags,
                         reread_tokens,
                         order_tokens,
+                        image_rereads,
                     )
                 ]
             return [self._boolean_result(result) for result in decisions]
@@ -666,6 +716,9 @@ class DecisionModel:
             reread_tokens = self._int_flags(
                 "_last_statement_reread_tokens", len(validated), default=0
             )
+            image_rereads = self._any_flags(
+                "_last_statement_image_reread", len(validated), default=None
+            )
             elapsed_ms = (time.perf_counter() - started) * 1000
             return [
                 self._statement_result(
@@ -677,9 +730,15 @@ class DecisionModel:
                     truncated=was_truncated,
                     passes_per_decision=passes,
                     reread_input_tokens=extra_tok,
+                    image_reread=img_reread,
                 )
-                for request, row, was_truncated, passes, extra_tok in zip(
-                    validated, rows, truncated_flags, passes_flags, reread_tokens
+                for request, row, was_truncated, passes, extra_tok, img_reread in zip(
+                    validated,
+                    rows,
+                    truncated_flags,
+                    passes_flags,
+                    reread_tokens,
+                    image_rereads,
                 )
             ]
 
@@ -706,6 +765,7 @@ class DecisionModel:
         truncated: bool = False,
         passes_per_decision: int = 1,
         reread_input_tokens: int = 0,
+        image_reread: int | str | None = None,
     ) -> BooleanResult:
         if len(logits) != 3 or not all(math.isfinite(value) for value in logits):
             raise BackendError("Statement backends must return three finite logits")
@@ -732,7 +792,12 @@ class DecisionModel:
                 "unsupported": unsupported,
                 "unsupported_definition": "p(neutral) over entailment, neutral, contradiction",
                 "unsupported_threshold": request.unsupported_threshold,
-                **_pass_metadata(truncated, passes_per_decision, reread_input_tokens),
+                **_pass_metadata(
+                    truncated,
+                    passes_per_decision,
+                    reread_input_tokens,
+                    image_reread=image_reread,
+                ),
             },
         )
         return BooleanResult(
@@ -763,6 +828,7 @@ class DecisionModel:
         idk_cutoff: float | None = None,
         include_raw_scores: bool = False,
         images: list[str] | None = None,
+        assets: dict[str, Any] | None = None,
         truncation: TruncationMode | None = None,
     ) -> RankingResult:
         """Rank candidates. A full ordering is returned even if the winner is abstained."""
@@ -775,6 +841,7 @@ class DecisionModel:
             idk_cutoff=idk_cutoff,
             include_raw_scores=include_raw_scores,
             images=images,
+            assets=assets,
             truncation=truncation,
         )
         ranking = [
@@ -994,6 +1061,7 @@ class DecisionModel:
         state: StateValue,
         questions: dict[str, Question | dict[str, Any]],
         images: list[str] | None = None,
+        assets: dict[str, Any] | None = None,
         truncation: TruncationMode | None = None,
     ) -> dict[str, Answer]:
         """Answer independent typed questions about one state, keyed by your ids.
@@ -1003,12 +1071,15 @@ class DecisionModel:
         in request order, each with its own thresholds applied.
         """
         mode = self._effective_truncation(truncation)
-        request = QuestionsRequest(
-            state=state,
-            questions=questions,
-            truncation=mode,
-            images=images or [],
-        )
+        payload: dict[str, Any] = {
+            "state": state,
+            "questions": questions,
+            "truncation": mode,
+            "images": images or [],
+        }
+        if assets is not None:
+            payload["assets"] = assets
+        request = QuestionsRequest.model_validate(payload)
         decisions: list[tuple[str, DecisionRequest]] = []
         statements: list[tuple[str, StatementRequest]] = []
         scores: dict[str, ScoreRequest] = {}
@@ -1202,6 +1273,12 @@ class DecisionModel:
                 s_reread_tok = self._int_flags(
                     "_last_statement_reread_tokens", len(statement_batch), default=0
                 )
+                d_img_reread = self._any_flags(
+                    "_last_image_reread", len(decision_batch), default=None
+                )
+                s_img_reread = self._any_flags(
+                    "_last_statement_image_reread", len(statement_batch), default=None
+                )
             else:
                 if decision_batch:
                     d_rows = self.backend.score_batch(decision_batch)
@@ -1214,15 +1291,19 @@ class DecisionModel:
                     d_order_tok = self._int_flags(
                         "_last_order_tokens", len(decision_batch), default=0
                     )
-                else:
-                    d_rows, d_trunc, d_passes, d_orders, d_reread_tok, d_order_tok = (
-                        [],
-                        [],
-                        [],
-                        [],
-                        [],
-                        [],
+                    d_img_reread = self._any_flags(
+                        "_last_image_reread", len(decision_batch), default=None
                     )
+                else:
+                    (
+                        d_rows,
+                        d_trunc,
+                        d_passes,
+                        d_orders,
+                        d_reread_tok,
+                        d_order_tok,
+                        d_img_reread,
+                    ) = ([], [], [], [], [], [], [])
                 if statement_batch:
                     s_rows = self.backend.score_statements(statement_batch)
                     s_trunc = self._truncated_flags(
@@ -1234,8 +1315,11 @@ class DecisionModel:
                     s_reread_tok = self._int_flags(
                         "_last_statement_reread_tokens", len(statement_batch), default=0
                     )
+                    s_img_reread = self._any_flags(
+                        "_last_statement_image_reread", len(statement_batch), default=None
+                    )
                 else:
-                    s_rows, s_trunc, s_passes, s_reread_tok = [], [], [], []
+                    s_rows, s_trunc, s_passes, s_reread_tok, s_img_reread = [], [], [], [], []
             inference_ms = (time.perf_counter() - inference_start) * 1000
             if len(d_rows) != len(decision_batch):
                 raise BackendError("Backend returned the wrong number of score rows")
@@ -1250,7 +1334,17 @@ class DecisionModel:
                 orders,
                 extra_tok,
                 ord_tok,
-            ) in zip(decisions, d_rows, d_trunc, d_passes, d_orders, d_reread_tok, d_order_tok):
+                img_reread,
+            ) in zip(
+                decisions,
+                d_rows,
+                d_trunc,
+                d_passes,
+                d_orders,
+                d_reread_tok,
+                d_order_tok,
+                d_img_reread,
+            ):
                 if key in scores:
                     answers[key] = self._score_result(
                         scores[key],
@@ -1276,10 +1370,11 @@ class DecisionModel:
                             extra_tok,
                             orders_evaluated=orders,
                             order_tokens=ord_tok,
+                            image_reread=img_reread,
                         ),
                     )
-            for (key, stmt_req), row, was_truncated, passes, extra_tok in zip(
-                statements, s_rows, s_trunc, s_passes, s_reread_tok
+            for (key, stmt_req), row, was_truncated, passes, extra_tok, img_reread in zip(
+                statements, s_rows, s_trunc, s_passes, s_reread_tok, s_img_reread
             ):
                 answers[key] = self._statement_result(
                     stmt_req,
@@ -1290,6 +1385,7 @@ class DecisionModel:
                     truncated=was_truncated,
                     passes_per_decision=passes,
                     reread_input_tokens=extra_tok,
+                    image_reread=img_reread,
                 )
         return {key: answers[key] for key in request.questions}
 

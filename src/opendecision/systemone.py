@@ -20,13 +20,19 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Union
 
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 
-from opendecision.images import extract_images
+from opendecision.images import (
+    AssetBinder,
+    extract_images,
+    prepare_initial_images,
+    resolve_assets,
+)
 from opendecision.schemas import (
     BooleanQuestion,
     BooleanResult,
     ChoiceOption,
     ChoiceQuestion,
     DecisionResult,
+    ImageAsset,
     Probability,
     PublicModel,
     ScoreQuestion,
@@ -172,16 +178,49 @@ class SystemOneRequest(PublicModel):
     questions: dict[str, QuestionSpec] = Field(min_length=1)
     idk_cutoff: Probability | None = None
     # Data URIs, a top-level field in the shared format; images found inside
-    # ``state`` are moved here and replaced by ``[image N]``.
+    # ``state`` or bound from ``assets`` are moved here and replaced by ``[image N]``.
     images: list[str] = Field(default_factory=list)
+    assets: dict[str, ImageAsset] | None = Field(default=None, exclude=True)
 
     @model_validator(mode="before")
     @classmethod
     def lift_images(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "state" in data:
-            state, images = extract_images(data["state"], data.get("images"))
-            data = {**data, "state": state, "images": images}
-        return data
+        if isinstance(data, cls) or not isinstance(data, dict):
+            return data
+        raw_assets = data.get("assets")
+        has_assets = "assets" in data and raw_assets is not None
+        updated = dict(data)
+        initial_images = updated.get("images")
+        if has_assets or "state" in updated:
+            resolved = resolve_assets(raw_assets) if has_assets else {}
+            binder = AssetBinder(resolved, has_assets_field=has_assets)
+            binder.images = prepare_initial_images(initial_images, binder)
+            if "state" in updated:
+                updated["state"] = binder.walk(updated["state"])
+            raw_questions = updated.get("questions")
+            if isinstance(raw_questions, dict):
+                bound_questions: dict[str, Any] = {}
+                for qid, qspec in raw_questions.items():
+                    if isinstance(qspec, dict):
+                        q_copy = dict(qspec)
+                        if "instructions" in q_copy:
+                            q_copy["instructions"] = binder.walk(q_copy["instructions"])
+                        if "criteria" in q_copy and q_copy["criteria"] is not None:
+                            q_copy["criteria"] = binder.walk(q_copy["criteria"])
+                        bound_questions[qid] = q_copy
+                    else:
+                        bound_questions[qid] = qspec
+                updated["questions"] = bound_questions
+            bound_images = binder.finalize()
+            if "state" in updated:
+                state, images = extract_images(updated["state"], bound_images or None)
+                updated["state"] = state
+                updated["images"] = images
+            elif bound_images:
+                updated["images"] = bound_images
+        if "assets" in updated:
+            updated["assets"] = None
+        return updated
 
     _validate_state = field_validator("state")(classmethod(lambda cls, v: validate_state(v)))
 

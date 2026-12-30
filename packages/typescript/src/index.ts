@@ -1,6 +1,18 @@
 /** Context to decide about: text, a record with named fields, or a list of texts. */
 export type StateValue = string | Record<string, unknown> | string[];
 
+/** Supported inline image formats in a named `assets` reference map. */
+export type ImageAssetFormat = "png" | "jpg" | "jpeg" | "webp" | "gif";
+
+/** Named inline base64 image entry in a request's `assets` map. Remote URLs are rejected offline. */
+export interface ImageAsset {
+  type: "image";
+  format?: ImageAssetFormat;
+  data_base64?: string;
+  data?: string;
+  url?: string;
+}
+
 /** A candidate with optional text that separates it from its neighbours. Results key by label. */
 export interface ChoiceOption {
   label: string;
@@ -17,6 +29,8 @@ export interface DecisionRequest {
   abstain_threshold?: number | null;
   margin_threshold?: number | null;
   include_raw_scores?: boolean;
+  images?: string[];
+  assets?: Record<string, ImageAsset>;
 }
 
 export interface DecisionResult {
@@ -45,6 +59,8 @@ export interface BooleanRequest {
   margin_threshold?: number | null;
   /** Abstain when the state neither supports nor contradicts the statement; NLI backends only. */
   unsupported_threshold?: number | null;
+  images?: string[];
+  assets?: Record<string, ImageAsset>;
 }
 
 export interface BooleanResult {
@@ -114,6 +130,8 @@ export type Question = ChoiceQuestion | BooleanQuestion | ScoreQuestion;
 export interface AskRequest {
   state: StateValue;
   questions: Record<string, Question>;
+  images?: string[];
+  assets?: Record<string, ImageAsset>;
 }
 
 /** Discriminated on `type`, matching the question that produced it. */
@@ -178,8 +196,10 @@ export interface SystemOneRequest {
   state: StateValue;
   model: string;
   questions: Record<string, SystemOneQuestion>;
-  /** Up to four images as base64 data URIs or image parts; images may also sit inside `state`. */
+  /** Up to eight images as base64 data URIs or image parts; images may also sit inside `state`. */
   images?: JsonValue[];
+  /** Named inline base64 image assets referenced across `state` and `questions`, deduplicated up to eight images. */
+  assets?: Record<string, ImageAsset>;
 }
 
 export interface SystemOneChoiceAnswer {
@@ -337,6 +357,7 @@ export interface OpenAIDecisionsRequest {
   model: string;
   input: OpenAIDecisionsInput;
   questions: OpenAIDecisionsQuestion[] | Record<string, OpenAIDecisionsQuestion>;
+  assets?: Record<string, ImageAsset>;
   safety_identifier?: string | null;
   idk_cutoff?: number | null;
   truncation?: "head_tail" | "prefix" | "error" | null;

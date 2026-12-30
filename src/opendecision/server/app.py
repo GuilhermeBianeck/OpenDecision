@@ -22,6 +22,13 @@ from opendecision.decisions_openai import (
     answer as answer_decisions,
 )
 from opendecision.errors import OpenDecisionError
+from opendecision.images import (
+    MAX_IMAGES,
+    AssetBinder,
+    prepare_initial_images,
+    resolve_assets,
+    validate_images,
+)
 from opendecision.registry import list_models
 from opendecision.schemas import (
     MAX_QUESTIONS_PER_STATE,
@@ -30,6 +37,7 @@ from opendecision.schemas import (
     BooleanResult,
     DecisionRequest,
     DecisionResult,
+    ImageAsset,
     QuestionsRequest,
     RankingResult,
     ScoreRequest,
@@ -60,6 +68,32 @@ class BooleanRequest(BaseModel):
     margin_threshold: float | None = Field(default=None, ge=0, le=1)
     unsupported_threshold: float | None = Field(default=None, ge=0, le=1)
     truncation: TruncationMode | None = None
+    images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
+    assets: dict[str, ImageAsset] | None = Field(default=None, exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def bind_assets_map(cls, data: Any) -> Any:
+        if isinstance(data, cls) or not isinstance(data, dict):
+            return data
+        raw_assets = data.get("assets")
+        has_assets = "assets" in data and raw_assets is not None
+        resolved = resolve_assets(raw_assets) if has_assets else {}
+        binder = AssetBinder(resolved, has_assets_field=has_assets)
+        binder.images = prepare_initial_images(data.get("images"), binder)
+        updated = dict(data)
+        if "state" in updated:
+            updated["state"] = binder.walk(updated["state"])
+        if "question" in updated:
+            updated["question"] = binder.walk(updated["question"])
+        final_images = binder.finalize()
+        if has_assets or final_images or "images" in updated:
+            updated["images"] = final_images
+        if "assets" in updated:
+            updated["assets"] = None
+        return updated
+
+    _validate_images = field_validator("images")(classmethod(lambda cls, v: validate_images(v)))
 
     @field_validator("state")
     @classmethod
@@ -131,6 +165,7 @@ def create_app(
     order_cutoff: float | None = _UNSET,
     reread_below: float | None = _UNSET,
     reread_max_tokens: int | None = _UNSET,
+    image_reread_below: float | None = _UNSET,
 ) -> FastAPI:
     """Create an HTTP service; load its model once when the lifespan starts.
 
@@ -139,6 +174,7 @@ def create_app(
     Saturated inference slots fail with 429 instead of growing an unbounded queue.
     """
     from opendecision.backends.decoder import validate_order_options, validate_reread_options
+    from opendecision.backends.vision_mlx import validate_image_reread_below
 
     if max_concurrency < 1:
         raise ValueError("max_concurrency must be positive")
@@ -154,6 +190,8 @@ def create_app(
             None if reread_below is _UNSET else reread_below,
             None if reread_max_tokens is _UNSET else reread_max_tokens,
         )
+    if image_reread_below is not _UNSET:
+        validate_image_reread_below(image_reread_below)
     slots = BoundedSemaphore(max_concurrency)
 
     @asynccontextmanager
@@ -170,6 +208,8 @@ def create_app(
                 extra_kwargs["reread_below"] = reread_below
             if reread_max_tokens is not _UNSET:
                 extra_kwargs["reread_max_tokens"] = reread_max_tokens
+            if image_reread_below is not _UNSET:
+                extra_kwargs["image_reread_below"] = image_reread_below
             app.state.engine = await run_in_threadpool(
                 DecisionModel,
                 model_name,

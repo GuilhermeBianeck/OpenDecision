@@ -7,7 +7,10 @@ contract as ``lightning``. Text-only answers match the mlx-lm path to within
 0.04 in log-probability; the text-only default stays on mlx-lm, which caches a
 shared state across questions and this backend does not.
 
-Images are downscaled to at most one megapixel, about 1,024 image tokens each.
+Images are downscaled to at most 1.64 megapixels (1,638,400 pixels, about 1,600
+image tokens) on the first pass, with an optional memory-guarded 3.28-megapixel
+(3,276,800 pixels) adaptive re-read when first-pass top probability is below
+``image_reread_below`` (default ``0.80``).
 """
 
 from __future__ import annotations
@@ -18,10 +21,13 @@ import re
 import time
 from typing import Any
 
+from opendecision import memory
 from opendecision.backends.catalog import MODEL_SPECS
 from opendecision.backends.decision_mlx import NO_UNKNOWN, DecisionMLXBackend
 from opendecision.backends.decoder import (
     MIN_STATE_TOKENS,
+    _average_reread_logprobs,
+    _softmax_probs,
     aggregate_group_logprobs,
     build_label_readout,
     decision_statement_spec,
@@ -34,23 +40,74 @@ from opendecision.backends.truncation import (
     validate_truncation_mode,
 )
 from opendecision.errors import BackendError, InputTooLongError
-from opendecision.images import decode_data_uri
-from opendecision.memory import MLX_CACHE_LIMIT_BYTES, check_memory
+from opendecision.images import MAX_IMAGES, decode_data_uri
+from opendecision.memory import MLX_CACHE_LIMIT_BYTES, RESERVE_BYTES, check_memory
 from opendecision.schemas import HEAD_TAIL_MARKER, TruncationMode
 
-MAX_IMAGE_PIXELS = 1 << 20
+MAX_IMAGE_PIXELS = 1_638_400
+HIGH_RES_MAX_PIXELS = 3_276_800
+# Multi-image total pixel budget across 1..8 attached images so 8-image requests
+# fit within 8,192 tokens and remain strictly <= 4.50 GB peak Metal memory.
+MAX_TOTAL_IMAGE_PIXELS = 3 * MAX_IMAGE_PIXELS
+DEFAULT_IMAGE_REREAD_BELOW = 0.80
+VISION_REREAD_MEMORY_CEILING_BYTES = 4_500_000_000
+_REREAD_BASE_ACTIVATION_BYTES = 450_000_000
+_REREAD_BYTES_PER_PIXEL = 190
 
 
-def _pil(uri: str) -> Any:
+def validate_image_reread_below(image_reread_below: float | None) -> float | None:
+    """Validate and normalize ``image_reread_below``.
+
+    ``None`` or ``0.0`` disables adaptive high-resolution image re-reading;
+    active thresholds must satisfy ``0.0 < image_reread_below <= 1.0``.
+    """
+    if image_reread_below is None:
+        return None
+    if (
+        isinstance(image_reread_below, bool)
+        or not isinstance(image_reread_below, (int, float))
+        or not math.isfinite(image_reread_below)
+        or not 0.0 <= float(image_reread_below) <= 1.0
+    ):
+        raise ValueError("image_reread_below must be None or a finite probability in [0.0, 1.0].")
+    val = float(image_reread_below)
+    return None if val == 0.0 else val
+
+
+def _pil(uri: str, max_pixels: int = MAX_IMAGE_PIXELS) -> Any:
     from PIL import Image
 
     image = Image.open(io.BytesIO(decode_data_uri(uri)))
     image = image.convert("RGB")
     pixels = image.width * image.height
-    if pixels > MAX_IMAGE_PIXELS:
-        scale = math.sqrt(MAX_IMAGE_PIXELS / pixels)
+    if pixels > max_pixels:
+        scale = math.sqrt(max_pixels / pixels)
         image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))))
     return image
+
+
+def _call_pil(uri: str, max_pixels: int) -> Any:
+    if max_pixels == MAX_IMAGE_PIXELS:
+        return _pil(uri)
+    try:
+        return _pil(uri, max_pixels)
+    except TypeError:
+        return _pil(uri)
+
+
+def _native_image_pixels(uri: str, pil_obj: Any = None) -> int | None:
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(decode_data_uri(uri))) as raw_img:
+            width, height = raw_img.size
+            return int(width) * int(height)
+    except Exception:
+        width = getattr(pil_obj, "width", None)
+        height = getattr(pil_obj, "height", None)
+        if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0:
+            return width * height
+        return None
 
 
 class VisionDecisionBackend(DecisionMLXBackend):
@@ -62,6 +119,7 @@ class VisionDecisionBackend(DecisionMLXBackend):
         permutations: int = 1,
         two_way: bool = False,
         reread_below: float | None = None,
+        image_reread_below: float | None = DEFAULT_IMAGE_REREAD_BELOW,
         **kwargs: Any,
     ):
         if permutations != 1:
@@ -73,17 +131,35 @@ class VisionDecisionBackend(DecisionMLXBackend):
             raise BackendError(
                 "Conditional prefill re-read is not available on the vision backend."
             )
+        self.image_reread_below = validate_image_reread_below(image_reread_below)
         super().__init__(two_way=False, reread_below=None, **kwargs)
         self._processor: Any = None
         self._prepare: Any = None
+        self._group_passes: int = 1
+        self._group_reread_tokens: int = 0
+        self._group_image_reread: int | str | None = None
+        self._last_image_reread: list[int | str | None] = []
+        self._last_statement_image_reread: list[int | str | None] = []
 
     @property
     def metadata(self) -> dict[str, Any]:
+        reread_clause = (
+            f"; adaptive {HIGH_RES_MAX_PIXELS}-pixel re-read below {self.image_reread_below:g}"
+            if self.image_reread_below is not None
+            else ""
+        )
         return {
             **super().metadata,
             "runtime": "mlx-vlm",
             "cache_strategy": "none; every prompt is encoded in full",
-            "images": f"up to 4 per request, downscaled to {MAX_IMAGE_PIXELS} pixels",
+            "images": (
+                f"up to {MAX_IMAGES} per request, downscaled to {MAX_IMAGE_PIXELS} pixels"
+                f"{reread_clause}"
+            ),
+            "image_reread_below": self.image_reread_below,
+            "image_reread_max_pixels": (
+                HIGH_RES_MAX_PIXELS if self.image_reread_below is not None else None
+            ),
         }
 
     def load(self) -> None:
@@ -181,6 +257,36 @@ class VisionDecisionBackend(DecisionMLXBackend):
             "shorten the state or raise max_length."
         )
 
+    def _has_reread_memory_headroom(self, pass2_total_pixels: int) -> bool:
+        """Confirm a ``3.28 MP`` re-read stays below ``4.50 GB`` Metal peak and host RAM reserve."""
+        activation_need = _REREAD_BASE_ACTIVATION_BYTES + _REREAD_BYTES_PER_PIXEL * max(
+            1, pass2_total_pixels
+        )
+        mx = self._mx
+        active_metal = int(mx.get_active_memory()) if hasattr(mx, "get_active_memory") else 0
+        if active_metal + activation_need > VISION_REREAD_MEMORY_CEILING_BYTES:
+            return False
+        avail = memory.available_memory_bytes("mps")
+        if avail is not None and avail < activation_need + RESERVE_BYTES:
+            return False
+        return True
+
+    def _forward_group_logprobs(self, inputs: dict[str, Any], count: int) -> list[float]:
+        mx = self._mx
+        extra = {k: v for k, v in inputs.items() if k not in ("input_ids", "attention_mask")}
+        output = self._model(
+            inputs["input_ids"],
+            mask=inputs.get("attention_mask"),
+            logits_to_keep=1,
+            **extra,
+        )
+        logits = getattr(output, "logits", output)[0, -1].astype(mx.float32)
+        logprobs = logits - mx.logsumexp(logits)
+        groups, flat_ids = self._option_token_groups(count)
+        selected = logprobs[mx.array(flat_ids)]
+        mx.eval(selected)
+        return aggregate_group_logprobs(selected.tolist(), groups)
+
     def _score(
         self,
         state: str,
@@ -189,6 +295,8 @@ class VisionDecisionBackend(DecisionMLXBackend):
         count: int,
         *,
         truncation: TruncationMode | None = None,
+        allow_image_reread: bool = False,
+        is_score: bool = False,
     ) -> list[float]:
         mx = self._mx
         mode = (
@@ -202,7 +310,16 @@ class VisionDecisionBackend(DecisionMLXBackend):
         text, was_truncated = self._fit_vision_text(
             safe_state, safe_question, n_images, self.max_length, mode
         )
-        pil_images = [_pil(uri) for uri in images] or None
+        pass1_max_pixels = (
+            MAX_IMAGE_PIXELS
+            if n_images <= 1
+            else min(MAX_IMAGE_PIXELS, MAX_TOTAL_IMAGE_PIXELS // n_images)
+        )
+        pil_list = [_call_pil(uri, pass1_max_pixels) for uri in images]
+        native_pixels = [
+            _native_image_pixels(uri, pil_obj) for uri, pil_obj in zip(images, pil_list)
+        ]
+        pil_images = pil_list or None
         inputs = self._prepare(
             self._processor,
             images=pil_images,
@@ -241,19 +358,46 @@ class VisionDecisionBackend(DecisionMLXBackend):
         if was_truncated:
             self._truncated_states += 1
         self._group_truncated = was_truncated
-        extra = {k: v for k, v in inputs.items() if k not in ("input_ids", "attention_mask")}
-        output = self._model(
-            inputs["input_ids"],
-            mask=inputs.get("attention_mask"),
-            logits_to_keep=1,
-            **extra,
-        )
-        logits = getattr(output, "logits", output)[0, -1].astype(mx.float32)
-        logprobs = logits - mx.logsumexp(logits)
-        groups, flat_ids = self._option_token_groups(count)
-        selected = logprobs[mx.array(flat_ids)]
-        mx.eval(selected)
-        return aggregate_group_logprobs(selected.tolist(), groups)
+        scores_1 = self._forward_group_logprobs(inputs, count)
+        del inputs, pil_images, pil_list
+        if hasattr(mx, "clear_cache"):
+            mx.clear_cache()
+
+        self._group_passes = 1
+        self._group_reread_tokens = 0
+        self._group_image_reread = 1 if (n_images > 0 and not is_score) else None
+
+        if n_images > 0 and allow_image_reread and self.image_reread_below is not None:
+            p_1 = _softmax_probs(scores_1)
+            if max(p_1) < self.image_reread_below:
+                can_gain_detail = any(px is None or px > pass1_max_pixels for px in native_pixels)
+                if can_gain_detail:
+                    pass2_total_pixels = sum(
+                        HIGH_RES_MAX_PIXELS if px is None else min(px, HIGH_RES_MAX_PIXELS)
+                        for px in native_pixels
+                    )
+                    if not self._has_reread_memory_headroom(pass2_total_pixels):
+                        self._group_image_reread = "skipped_memory"
+                    else:
+                        pil_images_2 = [_call_pil(uri, HIGH_RES_MAX_PIXELS) for uri in images]
+                        inputs_2 = self._prepare(
+                            self._processor,
+                            images=pil_images_2,
+                            prompts=[text],
+                            image_token_index=self._model.config.image_token_index,
+                        )
+                        expanded_tokens_2 = int(inputs_2["input_ids"].shape[-1])
+                        if expanded_tokens_2 <= self.max_length:
+                            scores_2 = self._forward_group_logprobs(inputs_2, count)
+                            scores_1 = _average_reread_logprobs(scores_1, scores_2)
+                            self._group_passes = 2
+                            self._group_reread_tokens = expanded_tokens_2
+                            self._group_image_reread = 2
+                        del inputs_2, pil_images_2
+                        if hasattr(mx, "clear_cache"):
+                            mx.clear_cache()
+
+        return scores_1
 
     def score_batch(self, requests: list[Any]) -> list[list[float]]:
         if not requests:
@@ -262,6 +406,9 @@ class VisionDecisionBackend(DecisionMLXBackend):
             self.load()
             self._truncated_states = 0
             self._last_truncated = []
+            self._last_passes = []
+            self._last_reread_tokens = []
+            self._last_image_reread = []
             for r in requests:
                 if len(r.choices) > self.max_options:
                     raise BackendError(
@@ -272,6 +419,7 @@ class VisionDecisionBackend(DecisionMLXBackend):
             def _run() -> list[list[float]]:
                 out: list[list[float]] = []
                 for r in requests:
+                    is_score = bool(getattr(r, "_is_score", False))
                     out.append(
                         self._score(
                             self._escape(self._request_state_text(r)),
@@ -282,9 +430,14 @@ class VisionDecisionBackend(DecisionMLXBackend):
                             r.images,
                             len(r.choices),
                             truncation=resolve_truncation_mode(r, self.truncation),
+                            allow_image_reread=bool(r.images) and not is_score,
+                            is_score=is_score,
                         )
                     )
                     self._last_truncated.append(self._group_truncated)
+                    self._last_passes.append(self._group_passes)
+                    self._last_reread_tokens.append(self._group_reread_tokens)
+                    self._last_image_reread.append(self._group_image_reread)
                 return out
 
             rows = self._guard(_run)
@@ -298,6 +451,9 @@ class VisionDecisionBackend(DecisionMLXBackend):
             self.load()
             self._truncated_states = 0
             self._last_statement_truncated = []
+            self._last_statement_passes = []
+            self._last_statement_reread_tokens = []
+            self._last_statement_image_reread = []
             specs = [decision_statement_spec(r, self.prompt_format, self._escape) for r in requests]
 
             def _run() -> list[list[float]]:
@@ -310,9 +466,14 @@ class VisionDecisionBackend(DecisionMLXBackend):
                             r.images,
                             len(safe_opts),
                             truncation=resolve_truncation_mode(r, self.truncation),
+                            allow_image_reread=bool(r.images),
+                            is_score=False,
                         )
                     )
                     self._last_statement_truncated.append(self._group_truncated)
+                    self._last_statement_passes.append(self._group_passes)
+                    self._last_statement_reread_tokens.append(self._group_reread_tokens)
+                    self._last_statement_image_reread.append(self._group_image_reread)
                 return out
 
             rows = self._guard(_run)

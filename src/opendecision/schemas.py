@@ -9,7 +9,13 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from .errors import InputTooLongError
-from .images import MAX_IMAGES, validate_images
+from .images import (
+    MAX_IMAGES,
+    AssetBinder,
+    prepare_initial_images,
+    resolve_assets,
+    validate_images,
+)
 
 Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 TruncationMode = Literal["head_tail", "prefix", "error"]
@@ -55,6 +61,64 @@ StateValue = str | dict[str, Any] | list[str]
 
 class PublicModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+
+class ImageAsset(PublicModel):
+    """A named inline base64 image entry in a request's ``assets`` map."""
+
+    type: Literal["image"]
+    format: Literal["png", "jpg", "jpeg", "webp", "gif"] | None = None
+    data_base64: str | None = None
+    data: str | None = None
+    url: str | None = None
+
+    @field_validator("format", mode="before")
+    @classmethod
+    def _normalize_format(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+
+def _bind_native_question_spec(spec: Any, binder: AssetBinder) -> Any:
+    if hasattr(spec, "model_copy") and hasattr(spec, "type"):
+        q_type = getattr(spec, "type", None)
+        if q_type == "choice":
+            return spec.model_copy(
+                update={
+                    "question": binder.walk(spec.question),
+                    "choices": [binder.walk_choice_item(c) for c in spec.choices],
+                }
+            )
+        if q_type == "boolean":
+            copied = spec.model_copy(update={"statement": binder.walk(spec.statement)})
+            if getattr(spec, "_noul_options", None) is not None:
+                raw_inst, opts = spec._noul_options
+                copied._noul_options = (
+                    binder.walk(raw_inst),
+                    tuple((is_true, binder.walk(text)) for is_true, text in opts),
+                )
+            return copied
+        if q_type == "score":
+            return spec.model_copy(
+                update={
+                    "question": binder.walk(spec.question),
+                    "levels": [binder.walk(level) for level in spec.levels],
+                }
+            )
+        return spec
+    if isinstance(spec, dict):
+        copied = dict(spec)
+        if "question" in copied:
+            copied["question"] = binder.walk(copied["question"])
+        if "statement" in copied:
+            copied["statement"] = binder.walk(copied["statement"])
+        if "choices" in copied and isinstance(copied["choices"], list):
+            copied["choices"] = [binder.walk_choice_item(c) for c in copied["choices"]]
+        if "levels" in copied and isinstance(copied["levels"], list):
+            copied["levels"] = [binder.walk(level) for level in copied["levels"]]
+        return copied
+    return spec
 
 
 def _render_scalar(value: Any) -> str:
@@ -290,7 +354,32 @@ class DecisionRequest(PublicModel):
     truncation: TruncationMode | None = None
     # Base64 data URIs, read by vision backends; see opendecision.images.
     images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
+    assets: dict[str, ImageAsset] | None = Field(default=None, exclude=True)
     _is_score: bool = PrivateAttr(default=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _bind_assets_map(cls, data: Any) -> Any:
+        if isinstance(data, cls) or not isinstance(data, dict):
+            return data
+        raw_assets = data.get("assets")
+        has_assets = "assets" in data and raw_assets is not None
+        resolved = resolve_assets(raw_assets) if has_assets else {}
+        binder = AssetBinder(resolved, has_assets_field=has_assets)
+        binder.images = prepare_initial_images(data.get("images"), binder)
+        updated = dict(data)
+        if "state" in updated:
+            updated["state"] = binder.walk(updated["state"])
+        if "question" in updated:
+            updated["question"] = binder.walk(updated["question"])
+        if "choices" in updated and isinstance(updated["choices"], list):
+            updated["choices"] = [binder.walk_choice_item(c) for c in updated["choices"]]
+        final_images = binder.finalize()
+        if has_assets or final_images or "images" in updated:
+            updated["images"] = final_images
+        if "assets" in updated:
+            updated["assets"] = None
+        return updated
 
     _validate_images = field_validator("images")(classmethod(lambda cls, v: validate_images(v)))
 
@@ -381,7 +470,30 @@ class StatementRequest(PublicModel):
     truncation: TruncationMode | None = None
     # Base64 data URIs, read by vision backends; see opendecision.images.
     images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
+    assets: dict[str, ImageAsset] | None = Field(default=None, exclude=True)
     _noul_options: tuple[str, tuple[tuple[bool, str], ...]] | None = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _bind_assets_map(cls, data: Any) -> Any:
+        if isinstance(data, cls) or not isinstance(data, dict):
+            return data
+        raw_assets = data.get("assets")
+        has_assets = "assets" in data and raw_assets is not None
+        resolved = resolve_assets(raw_assets) if has_assets else {}
+        binder = AssetBinder(resolved, has_assets_field=has_assets)
+        binder.images = prepare_initial_images(data.get("images"), binder)
+        updated = dict(data)
+        if "state" in updated:
+            updated["state"] = binder.walk(updated["state"])
+        if "statement" in updated:
+            updated["statement"] = binder.walk(updated["statement"])
+        final_images = binder.finalize()
+        if has_assets or final_images or "images" in updated:
+            updated["images"] = final_images
+        if "assets" in updated:
+            updated["assets"] = None
+        return updated
 
     _validate_images = field_validator("images")(classmethod(lambda cls, v: validate_images(v)))
 
@@ -660,6 +772,32 @@ class QuestionsRequest(PublicModel):
     truncation: TruncationMode | None = None
     # Base64 data URIs, read by vision backends; see opendecision.images.
     images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
+    assets: dict[str, ImageAsset] | None = Field(default=None, exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _bind_assets_map(cls, data: Any) -> Any:
+        if isinstance(data, cls) or not isinstance(data, dict):
+            return data
+        raw_assets = data.get("assets")
+        has_assets = "assets" in data and raw_assets is not None
+        resolved = resolve_assets(raw_assets) if has_assets else {}
+        binder = AssetBinder(resolved, has_assets_field=has_assets)
+        binder.images = prepare_initial_images(data.get("images"), binder)
+        updated = dict(data)
+        if "state" in updated:
+            updated["state"] = binder.walk(updated["state"])
+        raw_questions = updated.get("questions")
+        if isinstance(raw_questions, dict):
+            updated["questions"] = {
+                qid: _bind_native_question_spec(spec, binder) for qid, spec in raw_questions.items()
+            }
+        final_images = binder.finalize()
+        if has_assets or final_images or "images" in updated:
+            updated["images"] = final_images
+        if "assets" in updated:
+            updated["assets"] = None
+        return updated
 
     _validate_images = field_validator("images")(classmethod(lambda cls, v: validate_images(v)))
 
