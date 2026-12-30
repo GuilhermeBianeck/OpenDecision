@@ -75,6 +75,14 @@ class Client:
         """
         return self._request("/v1/systemone", request)
 
+    def decisions(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Send a request in OpenAI's ``/v1/decisions`` format and return the response JSON.
+
+        ``request`` is ``{"model": ..., "input": ..., "questions": [...]}``;
+        typed answers come back in ``answers`` in request order, with ``usage``.
+        """
+        return self._request("/v1/decisions", request)
+
     def ask(self, *, state: Any, questions: dict[str, Any]) -> dict[str, Any]:
         """The native multi-question call, with abstention and raw scores."""
         return self._request("/v1/ask", {"state": state, "questions": questions})

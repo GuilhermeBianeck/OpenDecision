@@ -225,6 +225,172 @@ export interface SystemOneResponse {
   usage: {input_tokens: number; processed_input_tokens?: number; output_tokens: number};
 }
 
+/** Text content block inside an OpenAI `/v1/decisions` `input` array. */
+export interface OpenAIInputTextBlock {
+  type: "input_text" | "text";
+  text: string;
+}
+
+/** Inline base64 image block inside an OpenAI `/v1/decisions` `input` array. Remote URLs are rejected offline. */
+export interface OpenAIInputImageBlock {
+  type: "input_image" | "image_url";
+  image_url: string | {url: string; detail?: "auto" | "low" | "high" | "original" | null};
+  detail?: "auto" | "low" | "high" | "original" | null;
+}
+
+export type OpenAIInputContentBlock = OpenAIInputTextBlock | OpenAIInputImageBlock;
+
+export interface OpenAIInputMessage {
+  role: "user" | "system" | "developer";
+  type?: "message";
+  content: string | OpenAIInputContentBlock[];
+}
+
+export type OpenAIDecisionsInput =
+  | string
+  | Record<string, unknown>
+  | OpenAIInputContentBlock[]
+  | OpenAIInputMessage[]
+  | JsonValue[];
+
+/** OpenAI `/v1/decisions` yes/no statement question (`predicate`). */
+export interface PredicateQuestion {
+  id?: string;
+  name?: string;
+  type: "predicate" | "boolean";
+  statement?: JsonValue;
+  prompt?: JsonValue;
+  question?: JsonValue;
+  instructions?: JsonValue;
+  abstain_threshold?: number | null;
+  margin_threshold?: number | null;
+  unsupported_threshold?: number | null;
+}
+
+/** Structured option entry inside an OpenAI `/v1/decisions` `choice` question. */
+export interface OpenAIChoiceOption {
+  id?: string;
+  label?: string;
+  value?: string;
+  description?: JsonValue;
+  not_for?: string | null;
+  examples?: string[] | null;
+  is_fallback?: boolean;
+  fallback?: boolean;
+}
+
+/** OpenAI `/v1/decisions` finite-choice question (2 to 255 options). */
+export interface OpenAIChoiceQuestion {
+  id?: string;
+  name?: string;
+  type: "choice";
+  question?: JsonValue;
+  prompt?: JsonValue;
+  instructions?: JsonValue;
+  options?: (string | OpenAIChoiceOption)[];
+  choices?: (string | OpenAIChoiceOption)[];
+  fallback?: string | null;
+  idk_cutoff?: number | null;
+  abstain_threshold?: number | null;
+  margin_threshold?: number | null;
+}
+
+export interface OpenAIScoreLevel {
+  label?: string;
+  id?: string;
+  description?: JsonValue;
+}
+
+export interface OpenAIScoreRange {
+  min: number;
+  max: number;
+  descriptions?: Record<string, JsonValue> | JsonValue[];
+}
+
+/** OpenAI `/v1/decisions` ordered rubric question (2 to 10 levels). */
+export interface OpenAIScoreQuestion {
+  id?: string;
+  name?: string;
+  type: "score";
+  question?: JsonValue;
+  prompt?: JsonValue;
+  instructions?: JsonValue;
+  levels?:
+    | (string | OpenAIScoreLevel | JsonValue)[]
+    | OpenAIScoreRange
+    | Record<string, JsonValue>;
+  rubric?:
+    | (string | OpenAIScoreLevel | JsonValue)[]
+    | OpenAIScoreRange
+    | Record<string, JsonValue>;
+  abstain_threshold?: number | null;
+  margin_threshold?: number | null;
+}
+
+export type OpenAIDecisionsQuestion =
+  | PredicateQuestion
+  | OpenAIChoiceQuestion
+  | OpenAIScoreQuestion;
+
+/** OpenAI `/v1/decisions` request payload. `model` is accepted as given locally. */
+export interface OpenAIDecisionsRequest {
+  model: string;
+  input: OpenAIDecisionsInput;
+  questions: OpenAIDecisionsQuestion[] | Record<string, OpenAIDecisionsQuestion>;
+  safety_identifier?: string | null;
+  idk_cutoff?: number | null;
+  truncation?: "head_tail" | "prefix" | "error" | null;
+}
+
+export interface PredicateAnswer {
+  id: string;
+  type: "predicate";
+  decision: boolean | null;
+  probabilities: {true: number; false: number};
+  confidence: number;
+}
+
+export interface OpenAIChoiceAnswer {
+  id: string;
+  type: "choice";
+  decision: string | null;
+  probabilities: Record<string, number>;
+  confidence: number;
+}
+
+export interface OpenAIScoreAnswer {
+  id: string;
+  type: "score";
+  score: number;
+  level: number | null;
+  probabilities: Record<string, number>;
+  confidence: number;
+}
+
+export type OpenAIDecisionsAnswer =
+  | PredicateAnswer
+  | OpenAIChoiceAnswer
+  | OpenAIScoreAnswer;
+
+export interface OpenAIDecisionsUsage {
+  input_tokens: number;
+  processed_input_tokens: number;
+  output_tokens: 0;
+  total_tokens: number;
+  output_tokens_details: {
+    reasoning_tokens: 0;
+  };
+}
+
+export interface OpenAIDecisionsResponse {
+  id: string;
+  object: "decision";
+  /** The checkpoint that answered, not necessarily the requested name. */
+  model: string;
+  answers: OpenAIDecisionsAnswer[];
+  usage: OpenAIDecisionsUsage;
+}
+
 export interface ModelInfo {
   name: string;
   model_id: string;
@@ -351,5 +517,9 @@ export class OpenDecision {
   /** The shared decision format, as other runtimes and SDKs send it. */
   systemone(request: SystemOneRequest): Promise<SystemOneResponse> {
     return this.request("/v1/systemone", request);
+  }
+  /** OpenAI `/v1/decisions` wire format, evaluated locally in one pass. */
+  decisions(request: OpenAIDecisionsRequest): Promise<OpenAIDecisionsResponse> {
+    return this.request("/v1/decisions", request);
   }
 }

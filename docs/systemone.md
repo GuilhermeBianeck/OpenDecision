@@ -1,11 +1,12 @@
-# The shared decision format: `POST /v1/systemone`
+# Ecosystem wire formats: `POST /v1/systemone` and `POST /v1/decisions`
 
-Typed-decision runtimes have converged on one request shape, and SDKs in many
-languages send it. OpenDecision serves it next to its native API, so a program
-written against another runtime can point at a local server unchanged. Every
-question is translated into the equivalent native question and answered by one
-`ask` call over the shared state, so the shared format uses the same backends,
-calibration profiles and routing as the native API.
+Typed-decision runtimes and gateways have converged on two wire shapes: the
+shared `POST /v1/systemone` format and OpenAI's `POST /v1/decisions` format.
+OpenDecision serves both next to its native API, so programs written against
+either contract can point at a local server unchanged. Every question is
+translated into the equivalent native question and answered by one `ask` call
+over the shared context, inheriting the same backends, calibration profiles,
+explicit fallback options, and routing as the native API.
 
 ## Request
 
@@ -109,19 +110,60 @@ With the `lightning_vision` backend, `state` may contain images and the
 request may carry a top-level `images` list; the experimental `box` question
 locates something in the request's one image. See [images](images.md).
 
+## OpenAI Decisions format: `POST /v1/decisions`
+
+`POST /v1/decisions` accepts OpenAI's Decisions envelope (`model`, `input`, and
+an ordered `questions` array of `predicate`, `choice`, and `score` questions)
+under the exact same `32 MiB`, `gzip`/`zstd`, `64`-level nesting, finite-number,
+and `400`/`413`/`415`/`422`/`429` guards as `/v1/systemone`.
+
+```json
+{
+  "model": "gpt-6-luna",
+  "input": "Customer card was charged twice for invoice #778.",
+  "questions": [
+    {"id": "is_urgent", "type": "predicate", "statement": "A duplicate charge occurred."},
+    {
+      "id": "team",
+      "type": "choice",
+      "question": "Which team should own this?",
+      "options": [
+        {"id": "billing", "description": "Charges, refunds and invoices"},
+        {"id": "technical", "description": "Product and API bugs"},
+        {"id": "triage", "is_fallback": true}
+      ],
+      "idk_cutoff": 0.75
+    },
+    {"id": "severity", "type": "score", "question": "Impact?", "levels": ["low", "medium", "high"]}
+  ]
+}
+```
+
+- `input` may be plain text, a structured JSON object/array, or OpenAI content
+  blocks (`input_text` / `text` and inline base64 `data:image/...;base64,...`
+  `input_image` / `image_url` blocks). Remote `http://` and `https://` image
+  URLs are never fetched and return HTTP `422`.
+- Question `id`s are optional and default to `"0"`, `"1"`, ...; duplicate IDs
+  are rejected with `422`.
+- Responses return `{"id": "dec_...", "object": "decision", "model": ..., "answers": [...], "usage": {"input_tokens": ..., "processed_input_tokens": ..., "output_tokens": 0, "total_tokens": ..., "output_tokens_details": {"reasoning_tokens": 0}}}`.
+
 ## Clients
 
 ```python
 from opendecision import DecisionModel
 from opendecision.client import Client
 
-DecisionModel("auto").systemone(request)  # in process, no server
-Client("http://127.0.0.1:8042").systemone(request)  # a running server
+DecisionModel("auto").systemone(request)  # /v1/systemone in process
+DecisionModel("auto").decisions(openai_request)  # /v1/decisions in process
+Client("http://127.0.0.1:8042").systemone(request)
+Client("http://127.0.0.1:8042").decisions(openai_request)
 ```
 
 ```ts
 import {OpenDecision} from "@opendecision/client";
-const response = await new OpenDecision().systemone(request);
+const client = new OpenDecision();
+const s1 = await client.systemone(request);
+const dec = await client.decisions(openaiRequest);
 ```
 
 The Python client gzip-compresses bodies over 64 KiB.

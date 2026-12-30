@@ -12,6 +12,15 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from opendecision import DecisionModel, __version__
+from opendecision.decisions_openai import (
+    DECISIONS_MAX_BODY_BYTES,
+    DECISIONS_PATH,
+    OpenAIDecisionsRequest,
+    OpenAIDecisionsResponse,
+)
+from opendecision.decisions_openai import (
+    answer as answer_decisions,
+)
 from opendecision.errors import OpenDecisionError
 from opendecision.registry import list_models
 from opendecision.schemas import (
@@ -189,8 +198,11 @@ def create_app(
     )
     app.add_middleware(
         RequestBody,
-        path_limits={SYSTEMONE_PATH: SYSTEMONE_MAX_BODY_BYTES},
-        strict_paths=frozenset({SYSTEMONE_PATH}),
+        path_limits={
+            SYSTEMONE_PATH: SYSTEMONE_MAX_BODY_BYTES,
+            DECISIONS_PATH: DECISIONS_MAX_BODY_BYTES,
+        },
+        strict_paths=frozenset({SYSTEMONE_PATH, DECISIONS_PATH}),
     )
 
     @contextmanager
@@ -262,6 +274,12 @@ def create_app(
         """The shared typed-decision request served across the decision-model ecosystem."""
         with inference_slot() as engine:
             return answer(engine, request)
+
+    @app.post(DECISIONS_PATH, response_model=OpenAIDecisionsResponse)
+    def decisions(request: OpenAIDecisionsRequest) -> OpenAIDecisionsResponse:
+        """OpenAI Decisions API wire format, evaluated locally in one ask call."""
+        with inference_slot() as engine:
+            return answer_decisions(engine, request)
 
     @app.post("/v1/score", response_model=ScoreResult)
     def score(request: ScoreRequest) -> ScoreResult:

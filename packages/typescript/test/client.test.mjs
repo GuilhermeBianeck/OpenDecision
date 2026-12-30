@@ -97,3 +97,90 @@ test("sends the shared systemone request unchanged", async () => {
   assert.equal(calls[0].options.method, "POST");
   assert.deepEqual(JSON.parse(calls[0].options.body), shared);
 });
+
+test("routes OpenAI /v1/decisions requests and parses typed responses and errors", async () => {
+  const calls = [];
+  const reply = {
+    id: "dec_0123456789abcdef01234567",
+    object: "decision",
+    model: "opendecision/token-overlap-demo",
+    answers: [
+      {
+        id: "is_urgent",
+        type: "predicate",
+        decision: true,
+        probabilities: {true: 0.91, false: 0.09},
+        confidence: 0.82,
+      },
+      {
+        id: "team",
+        type: "choice",
+        decision: "billing",
+        probabilities: {billing: 0.85, support: 0.1, triage: 0.05},
+        confidence: 0.75,
+      },
+      {
+        id: "severity",
+        type: "score",
+        score: 1.7,
+        level: 2,
+        probabilities: {"0": 0.05, "1": 0.2, "2": 0.75},
+        confidence: 0.55,
+      },
+    ],
+    usage: {
+      input_tokens: 42,
+      processed_input_tokens: 42,
+      output_tokens: 0,
+      total_tokens: 42,
+      output_tokens_details: {reasoning_tokens: 0},
+    },
+  };
+  const client = new OpenDecision({
+    fetch: async (url, options) => {
+      calls.push({url, options});
+      return new Response(JSON.stringify(reply), {status: 200});
+    },
+  });
+  const payload = {
+    model: "gpt-6-luna",
+    input: [
+      {type: "input_text", text: "Customer was double-charged on invoice #778."},
+      {type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="},
+    ],
+    questions: [
+      {id: "is_urgent", type: "predicate", statement: "Requires immediate billing review."},
+      {
+        id: "team",
+        type: "choice",
+        question: "Which queue?",
+        idk_cutoff: 0.75,
+        options: [
+          {id: "billing", description: "Payments and refunds"},
+          {id: "support", description: "General help"},
+          {id: "triage", is_fallback: true},
+        ],
+      },
+      {id: "severity", type: "score", question: "Severity?", levels: ["low", "medium", "high"]},
+    ],
+  };
+  const response = await client.decisions(payload);
+  assert.deepEqual(response, reply);
+  assert.equal(response.object, "decision");
+  assert.equal(response.usage.output_tokens, 0);
+  assert.equal(response.usage.output_tokens_details.reasoning_tokens, 0);
+  assert.equal(new URL(calls[0].url).pathname, "/v1/decisions");
+  assert.equal(calls[0].options.method, "POST");
+  assert.deepEqual(JSON.parse(calls[0].options.body), payload);
+
+  const errBody = {detail: "image URLs are not fetched"};
+  const failing = new OpenDecision({
+    fetch: async () => new Response(JSON.stringify(errBody), {status: 422}),
+  });
+  await assert.rejects(failing.decisions(payload), error => {
+    assert.ok(error instanceof OpenDecisionHTTPError);
+    assert.equal(error.status, 422);
+    assert.deepEqual(error.body, errBody);
+    return true;
+  });
+});

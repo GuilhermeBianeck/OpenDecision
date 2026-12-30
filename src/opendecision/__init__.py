@@ -2,6 +2,7 @@
 
 from .api import DecisionModel
 from .calibration import CalibrationProfile, fit_ltt_cutoff, fit_temperature
+from .decisions_openai import OpenAIDecisionsRequest, OpenAIDecisionsResponse
 from .errors import CalibrationError, InputTooLongError
 from .schemas import (
     MAX_STATE_CHARACTERS,
@@ -37,6 +38,8 @@ __all__ = [
     "BooleanQuestion",
     "ScoreQuestion",
     "QuestionsRequest",
+    "OpenAIDecisionsRequest",
+    "OpenAIDecisionsResponse",
     "ScoreRequest",
     "ScoreResult",
     "StatementRequest",

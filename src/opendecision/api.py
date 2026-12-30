@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from .calibration import CalibrationProfile, bundled_profile
 from .confidence import margin, softmax
+from .decisions_openai import OpenAIDecisionsRequest, OpenAIDecisionsResponse
+from .decisions_openai import answer as answer_decisions
 from .errors import BackendError, CalibrationError
 from .images import validate_images
 from .schemas import (
@@ -1299,6 +1301,17 @@ class DecisionModel:
         response the server would send.
         """
         return answer_systemone(self, SystemOneRequest.model_validate(request))
+
+    def decisions(
+        self, request: OpenAIDecisionsRequest | dict[str, Any]
+    ) -> OpenAIDecisionsResponse:
+        """Answer a request in the OpenAI ``/v1/decisions`` format, in process.
+
+        Accepts the same JSON a server would receive, as a dict or a validated
+        :class:`~opendecision.decisions_openai.OpenAIDecisionsRequest`, and
+        returns the same response envelope the server would send.
+        """
+        return answer_decisions(self, OpenAIDecisionsRequest.model_validate(request))
 
     def decide_many(
         self,
