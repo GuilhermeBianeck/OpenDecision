@@ -395,3 +395,182 @@ def test_demo_benchmark_writes_report(tmp_path, capsys):
     assert reports["reports"][0]["model"] == "local:demo"
     assert output.with_suffix(".json").is_file()
     assert output.with_suffix(".md").is_file()
+
+
+def _write_iid_dataset(path, *, n_cal=10, n_val=65, duplicate_base_id=False):
+    rows = []
+    for idx in range(n_cal):
+        rows.append(
+            {
+                "id": f"cal-{idx}",
+                "group_id": f"cal-group-{idx}",
+                "split": "calibration",
+                "family": "objective",
+                "kind": "choice",
+                "state": f"billing invoice refund request #{idx}",
+                "question": "Which team owns this ticket?",
+                "choices": ["billing", "technical"],
+                "target": "billing",
+            }
+        )
+    for idx in range(n_val):
+        base_id = f"val-{idx // 2}" if duplicate_base_id else None
+        variant = "uppercase" if (duplicate_base_id and idx % 2 == 1) else "base"
+        rows.append(
+            {
+                "id": f"val-{idx}",
+                "base_id": base_id,
+                "variant": variant,
+                "group_id": f"val-group-{idx}",
+                "split": "validation",
+                "family": "objective",
+                "kind": "choice",
+                "state": f"billing payment invoice question #{idx}",
+                "question": "Which team owns this ticket?",
+                "choices": ["billing", "technical"],
+                "target": "billing",
+            }
+        )
+    path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+
+
+def test_cli_calibrate_target_risk_requires_iid_and_rejects_correlated_datasets(tmp_path, capsys):
+    from opendecision.calibration import CalibrationError, CalibrationProfile
+    from opendecision.cli import run
+
+    iid_dataset = tmp_path / "custom_iid.jsonl"
+    _write_iid_dataset(iid_dataset, n_cal=10, n_val=65)
+    out_missing_iid = tmp_path / "missing_iid.json"
+
+    # 1. --target-risk 0.05 without --iid raises CalibrationError (and exits 1 cleanly via main).
+    with pytest.raises(CalibrationError, match="--iid"):
+        run(
+            build_parser().parse_args(
+                [
+                    "calibrate",
+                    "--model",
+                    "demo",
+                    "--target-risk",
+                    "0.05",
+                    "--dataset",
+                    str(iid_dataset),
+                    "--output",
+                    str(out_missing_iid),
+                ]
+            )
+        )
+    assert (
+        main(
+            [
+                "calibrate",
+                "--model",
+                "demo",
+                "--target-risk",
+                "0.05",
+                "--dataset",
+                str(iid_dataset),
+                "--output",
+                str(out_missing_iid),
+            ]
+        )
+        == 1
+    )
+    assert "--iid" in capsys.readouterr().err
+    assert not out_missing_iid.exists()
+
+    # 2. --target-risk 0.05 --iid on built-in correlated core.jsonl raises CalibrationError.
+    out_core = tmp_path / "core_ltt.json"
+    with pytest.raises(CalibrationError, match="core.jsonl"):
+        run(
+            build_parser().parse_args(
+                [
+                    "calibrate",
+                    "--model",
+                    "demo",
+                    "--target-risk",
+                    "0.05",
+                    "--iid",
+                    "--dataset",
+                    "benchmarks/datasets/core.jsonl",
+                    "--output",
+                    str(out_core),
+                ]
+            )
+        )
+    assert not out_core.exists()
+
+    # 3. --target-risk 0.05 --iid on custom dataset with perturbation variants / duplicate base_id raises CalibrationError.
+    corr_dataset = tmp_path / "correlated_perturbations.jsonl"
+    _write_iid_dataset(corr_dataset, n_cal=10, n_val=65, duplicate_base_id=True)
+    with pytest.raises(CalibrationError, match="perturbation"):
+        run(
+            build_parser().parse_args(
+                [
+                    "calibrate",
+                    "--model",
+                    "demo",
+                    "--target-risk",
+                    "0.05",
+                    "--iid",
+                    "--dataset",
+                    str(corr_dataset),
+                    "--output",
+                    str(tmp_path / "corr_out.json"),
+                ]
+            )
+        )
+
+    # 4. --target-risk 0.05 --iid with N=58 (< 59) zero-error validation rows raises CalibrationError.
+    small_dataset = tmp_path / "small_58.jsonl"
+    _write_iid_dataset(small_dataset, n_cal=10, n_val=58)
+    with pytest.raises(CalibrationError, match="n_min=59"):
+        run(
+            build_parser().parse_args(
+                [
+                    "calibrate",
+                    "--model",
+                    "demo",
+                    "--target-risk",
+                    "0.05",
+                    "--iid",
+                    "--dataset",
+                    str(small_dataset),
+                    "--output",
+                    str(tmp_path / "small_out.json"),
+                ]
+            )
+        )
+
+    # 5. --target-risk 0.05 --iid on custom_iid.jsonl with N=65 (>= 59) zero-error examples succeeds!
+    out_certified = tmp_path / "certified_iid.json"
+    assert (
+        main(
+            [
+                "calibrate",
+                "--model",
+                "demo",
+                "--target-risk",
+                "0.05",
+                "--delta",
+                "0.05",
+                "--iid",
+                "--dataset",
+                str(iid_dataset),
+                "--output",
+                str(out_certified),
+            ]
+        )
+        == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["profile"]["ltt_certificate"]["certified"] is True
+    profile = CalibrationProfile.load(out_certified)
+    assert profile.ltt_certificate is not None
+    assert profile.ltt_certificate["certified"] is True
+    assert profile.ltt_certificate["target_risk"] == pytest.approx(0.05)
+    assert profile.ltt_certificate["delta"] == pytest.approx(0.05)
+    assert profile.ltt_certificate["accepted_count"] == 65
+    assert profile.ltt_certificate["error_count"] == 0
+    assert profile.certified_cutoff(2) is not None
+    assert profile.empirical_cutoff(2) is not None
+    assert profile.empirical_cutoff(2)["certified"] is False

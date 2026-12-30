@@ -460,3 +460,231 @@ def test_legacy_v020_calibration_profile_json_backwards_compatibility(tmp_path):
     assert loaded.transform_score([0.0, 1.0, 2.0, 3.0]) == pytest.approx(
         softmax([0.0, 1.0, 2.0, 3.0], 1.0)
     )
+    assert loaded.empirical_cutoffs is None
+    assert loaded.ltt_certificate is None
+    assert loaded.empirical_cutoff(2) is None
+    assert loaded.certified_cutoff(2) is None
+
+
+def _logit_row_for_prob(p: float) -> list[float]:
+    import math
+
+    return [math.log(p / (1.0 - p)), 0.0]
+
+
+def test_calibration_error_exported_from_top_level_and_calibration_module():
+    from opendecision.errors import OpenDecisionError
+
+    assert opendecision.CalibrationError is CalibrationError
+    assert calibration_mod.CalibrationError is CalibrationError
+    assert issubclass(CalibrationError, OpenDecisionError)
+
+
+def test_analytical_binomial_bounds_58_vs_59_and_large_n_stability():
+    from opendecision.calibration import (
+        binomial_pvalue,
+        fit_ltt_cutoff,
+        ltt_min_accepted_samples,
+    )
+
+    assert ltt_min_accepted_samples(0.05, 0.05) == 59
+    assert binomial_pvalue(0, 58, 0.05) == pytest.approx(0.95**58, rel=1e-12)
+    assert binomial_pvalue(0, 58, 0.05) > 0.05
+    assert binomial_pvalue(0, 59, 0.05) == pytest.approx(0.95**59, rel=1e-12)
+    assert binomial_pvalue(0, 59, 0.05) <= 0.05
+
+    # n = 58 zero-error i.i.d. examples CANNOT certify alpha=0.05, delta=0.05 -> raises CalibrationError.
+    rows_58 = [_logit_row_for_prob(0.92) for _ in range(58)]
+    with pytest.raises(CalibrationError, match="n_min=59"):
+        fit_ltt_cutoff(rows_58, [0] * 58, target_risk=0.05, delta=0.05, iid=True)
+
+    # n = 59 zero-error i.i.d. examples certifies alpha=0.05, delta=0.05 cleanly!
+    # Also note scores are 0.92 < 1.0, proving starting threshold tau_1 is chosen from
+    # unlabeled scores (n(tau) >= 59) rather than failing at tau = 1.0 where n(1.0) = 0.
+    rows_59 = [_logit_row_for_prob(0.92) for _ in range(59)]
+    cert_59 = fit_ltt_cutoff(rows_59, [0] * 59, target_risk=0.05, delta=0.05, iid=True)
+    assert cert_59["certified"] is True
+    assert cert_59["min_required_accepted"] == 59
+    assert cert_59["start_threshold"] == pytest.approx(0.92)
+    assert cert_59["certified_threshold"] == pytest.approx(0.0)
+    assert cert_59["accepted_count"] == 59
+    assert cert_59["error_count"] == 0
+    assert cert_59["p_value"] == pytest.approx(0.95**59, rel=1e-12)
+
+    # Large n = 5,000 numerical stability in log space (zero SciPy/NumPy, no overflow/underflow).
+    p_zero_5000 = binomial_pvalue(0, 5000, 0.05)
+    assert 0.0 <= p_zero_5000 < 1e-100
+    p_low_err_5000 = binomial_pvalue(150, 5000, 0.05)  # 3.0% observed error vs 5.0% target
+    assert 0.0 < p_low_err_5000 < 1e-8
+    p_high_err_5000 = binomial_pvalue(260, 5000, 0.05)  # 5.2% observed error vs 5.0% target
+    assert 0.5 < p_high_err_5000 <= 1.0
+
+    rows_5000 = [_logit_row_for_prob(0.95) for _ in range(2500)] + [
+        _logit_row_for_prob(0.75) for _ in range(2500)
+    ]
+    # 50 errors out of 5,000 (1.0% error) certifies down to 0.0 cleanly at n = 5,000.
+    labels_5000 = [0] * 4950 + [1] * 50
+    cert_5000 = fit_ltt_cutoff(rows_5000, labels_5000, target_risk=0.05, delta=0.05, iid=True)
+    assert cert_5000["certified"] is True
+    assert cert_5000["accepted_count"] == 5000
+    assert cert_5000["error_count"] == 50
+    assert cert_5000["p_value"] < 1e-15
+
+
+def test_downward_fixed_sequence_ltt_stops_at_first_non_monotone_uncertified_threshold():
+    """Downward LTT must stop at the first uncertified threshold and never skip over it."""
+    from opendecision.calibration import binomial_pvalue, fit_ltt_cutoff
+
+    # Construct a non-monotone selective-error dataset across 3 confidence tiers:
+    # - Tier 1 (score ~0.96): 65 examples, 0 errors -> e(0.95)=0, n(0.95)=65, p_val=0.0357 <= 0.05 (CERTIFIED)
+    # - Tier 2 (score ~0.86): 10 examples, 6 errors -> e(0.85)=6, n(0.85)=75, err=8.0%, p_val=0.835 > 0.05 (UNCERTIFIED!)
+    # - Tier 3 (score ~0.66): 300 examples, 0 errors -> e(0.65)=6, n(0.65)=375, err=1.6%, p_val=0.00073 <= 0.05!
+    rows = (
+        [_logit_row_for_prob(0.96) for _ in range(65)]
+        + [_logit_row_for_prob(0.86) for _ in range(10)]
+        + [_logit_row_for_prob(0.66) for _ in range(300)]
+    )
+    labels = [0] * 65 + ([1] * 6 + [0] * 4) + [0] * 300
+
+    # Confirm the non-monotonicity trap: naive p-value at 0.65 is << 0.05 even though 0.85 fails!
+    assert binomial_pvalue(0, 65, 0.05) <= 0.05
+    assert binomial_pvalue(6, 75, 0.05) > 0.05
+    assert binomial_pvalue(6, 375, 0.05) < 0.001
+
+    cert = fit_ltt_cutoff(
+        rows,
+        labels,
+        target_risk=0.05,
+        delta=0.05,
+        iid=True,
+        thresholds=[0.99, 0.95, 0.90, 0.85, 0.75, 0.65, 0.50],
+    )
+    # Unlabeled start skips 0.99 (n=0 < 59), starts at 0.95 (n=65 >= 59), certifies 0.95 and 0.90,
+    # stops IMMEDIATELY at 0.85 (p_val > 0.05), and NEVER skips down to 0.65!
+    assert cert["start_threshold"] == pytest.approx(0.95)
+    assert cert["certified_threshold"] == pytest.approx(0.90)
+    assert cert["stopped_at_threshold"] == pytest.approx(0.85)
+    assert cert["stopped_p_value"] > 0.05
+    assert cert["accepted_count"] == 65
+    assert cert["error_count"] == 0
+    assert cert["tested_steps"] == 3  # tested 0.95, 0.90, 0.85 and stopped
+
+    # If even tau_1 fails (e.g. 5 errors in Tier 1 out of 65 -> p_val > 0.05), downward LTT raises
+    # CalibrationError even though Tier 3 (5 errors out of 375 -> p_val < 0.001) has tiny error!
+    bad_top_labels = ([1] * 5 + [0] * 60) + [0] * 10 + [0] * 300
+    assert binomial_pvalue(5, 375, 0.05) < 0.001
+    with pytest.raises(CalibrationError, match="starting threshold"):
+        fit_ltt_cutoff(
+            rows,
+            bad_top_labels,
+            target_risk=0.05,
+            delta=0.05,
+            iid=True,
+            thresholds=[0.95, 0.85, 0.65],
+        )
+
+
+def test_ltt_iid_and_correlation_guardrails_and_profile_validation():
+    from opendecision.calibration import CORE_DATASET_SHA256, fit_ltt_cutoff
+
+    rows = [_logit_row_for_prob(0.93) for _ in range(65)]
+    labels = [0] * 65
+
+    # Missing iid=True raises CalibrationError.
+    with pytest.raises(CalibrationError, match="iid=True"):
+        fit_ltt_cutoff(rows, labels, target_risk=0.05)
+
+    # Duplicate seed_ids or cluster_ids raises CalibrationError even with iid=True.
+    dup_seeds = [f"seed-{i // 2}" for i in range(65)]
+    with pytest.raises(CalibrationError, match="duplicate seed"):
+        fit_ltt_cutoff(rows, labels, target_risk=0.05, iid=True, seed_ids=dup_seeds)
+
+    dup_clusters = [f"group-{i // 5}" for i in range(65)]
+    with pytest.raises(CalibrationError, match="duplicate cluster"):
+        fit_ltt_cutoff(rows, labels, target_risk=0.05, iid=True, cluster_ids=dup_clusters)
+
+    # Known correlated core.jsonl SHA-256 raises CalibrationError.
+    with pytest.raises(CalibrationError, match="core.jsonl"):
+        fit_ltt_cutoff(
+            rows,
+            labels,
+            target_risk=0.05,
+            iid=True,
+            dataset_sha256=CORE_DATASET_SHA256,
+        )
+
+    # Forged LTT certificate with < 59 accepted samples is rejected by CalibrationProfile validator.
+    base_prof = fit()
+    forged_cert = {
+        "certified": True,
+        "method": "fixed_sequence_downward_ltt",
+        "iid_assumed": True,
+        "metric": "abstain_threshold",
+        "target_risk": 0.05,
+        "delta": 0.05,
+        "confidence_level": 0.95,
+        "min_required_accepted": 59,
+        "sample_count": 32,
+        "accepted_count": 32,
+        "error_count": 0,
+        "certified_threshold": 0.8,
+        "p_value": 0.01,
+    }
+    with pytest.raises(ValidationError, match="n_min"):
+        CalibrationProfile.model_validate(
+            {**base_prof.model_dump(), "ltt_certificate": forged_cert}
+        )
+
+    # Empirical cutoffs claiming certified=True or target_risk are rejected by CalibrationProfile.
+    with pytest.raises(ValidationError, match="certified=False"):
+        CalibrationProfile.model_validate(
+            {
+                **base_prof.model_dump(),
+                "empirical_cutoffs": {
+                    "2": {
+                        "certified": True,
+                        "sample_count": 50,
+                        "abstain_threshold": 0.7,
+                        "margin_threshold": 0.4,
+                        "selective_error": 0.02,
+                        "coverage": 0.9,
+                    }
+                },
+            }
+        )
+
+
+def test_empirical_per_k_validation_cutoffs_prevent_cross_k_margin_collapse():
+    # K=2 validation has wide margins [0.60..0.90], while K=12 validation has small margins [0.12..0.28]
+    # that are 100% accurate above margin 0.18.
+    val_rows = (
+        [[2.2, 0.0]] * 20
+        + [[0.3, 0.0]] * 10  # lower-margin K=2 rows have errors
+        + [[1.4, 0.4] + [-2.0] * 10] * 25
+    )
+    val_labels = [0] * 20 + [1] * 10 + [0] * 25
+    profile = fit_temperature(
+        val_rows,
+        val_labels,
+        validation_rows=val_rows,
+        validation_labels=val_labels,
+        backend="fixture",
+        model="fixture-v1",
+        revision="abc123",
+    )
+    assert profile.ltt_certificate is None
+    assert profile.certified_cutoff(2) is None
+    assert set(profile.empirical_cutoffs) == {"2", "12", "pooled"}
+
+    c2 = profile.empirical_cutoff(2)
+    c12 = profile.empirical_cutoff(12)
+    cpool = profile.empirical_cutoff("pooled")
+    assert c2 is not None and c12 is not None and cpool is not None
+    assert c2["certified"] is False and c12["certified"] is False and cpool["certified"] is False
+    assert c2["sample_count"] == 30
+    assert c12["sample_count"] == 25
+    assert c2["margin_threshold"] > 0.5
+    assert c12["margin_threshold"] == pytest.approx(0.0)
+    # Unseen K=7 returns None by default (no silent cross-K margin collapse), unless fallback_pooled=True.
+    assert profile.empirical_cutoff(7) is None
+    assert profile.empirical_cutoff(7, fallback_pooled=True) == cpool

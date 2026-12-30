@@ -14,13 +14,149 @@ from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
-from .confidence import softmax
+from .confidence import margin, softmax
 from .errors import CalibrationError
 from .metrics import percentile
 from .schemas import PublicModel
 
 BOOTSTRAP_DEFAULT_REPLICATES = 200
 GUARD_TOLERANCE = 1e-12
+CORE_DATASET_SHA256 = "914ad6aaac290b4ba10ef5d40abd5a41b30e0cfe5cd0e3942c0ecdc46c28bfd3"
+EMPIRICAL_NOMINAL_SELECTIVE_ERROR = 0.05
+EMPIRICAL_MIN_COVERAGE = 0.25
+
+__all__ = [
+    "BUNDLED_PROFILES",
+    "CORE_DATASET_SHA256",
+    "CalibrationError",
+    "CalibrationProfile",
+    "binomial_pvalue",
+    "bundled_profile",
+    "compute_empirical_cutoffs",
+    "fit_ltt_cutoff",
+    "fit_temperature",
+    "ltt_min_accepted_samples",
+]
+
+
+def _is_valid_open_prob(value: object) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+        and 0.0 < float(value) < 1.0
+    )
+
+
+def _is_valid_closed_prob(value: object) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+        and 0.0 <= float(value) <= 1.0
+    )
+
+
+def binomial_pvalue(errors: int, trials: int, alpha: float) -> float:
+    """Exact binomial lower-tail p-value under ``H_0: P(error | accepted) >= alpha``.
+
+    Computes ``sum_{j=0}^{errors} C(trials, j) * alpha^j * (1 - alpha)^(trials - j)``
+    purely in log space via ``math.lgamma`` + log-sum-exp with zero SciPy/NumPy
+    dependencies so large sample sizes (``trials >= 10,000``) never overflow or
+    underflow intermediate binomial coefficients.
+    """
+    if isinstance(errors, bool) or not isinstance(errors, int):
+        raise CalibrationError("errors must be a non-negative integer")
+    if isinstance(trials, bool) or not isinstance(trials, int) or trials < 0:
+        raise CalibrationError("trials must be a non-negative integer")
+    if errors < 0 or errors > trials:
+        raise CalibrationError("errors must satisfy 0 <= errors <= trials")
+    if not _is_valid_open_prob(alpha):
+        raise CalibrationError("alpha (target_risk) must be finite and strictly between 0 and 1")
+    if trials == 0 or errors == trials:
+        return 1.0
+    alpha_f = float(alpha)
+    log_alpha = math.log(alpha_f)
+    log_one_minus_alpha = math.log1p(-alpha_f)
+    log_n_fact = math.lgamma(trials + 1)
+    log_terms = [
+        log_n_fact
+        - math.lgamma(j + 1)
+        - math.lgamma(trials - j + 1)
+        + j * log_alpha
+        + (trials - j) * log_one_minus_alpha
+        for j in range(errors + 1)
+    ]
+    max_log = max(log_terms)
+    log_sum = max_log + math.log(math.fsum(math.exp(term - max_log) for term in log_terms))
+    if log_sum >= 0.0:
+        return 1.0
+    return min(1.0, math.exp(log_sum))
+
+
+def ltt_min_accepted_samples(alpha: float, delta: float = 0.05) -> int:
+    """Minimum i.i.d. zero-error accepted count required to certify ``alpha`` at ``1 - delta``.
+
+    Even with ``0`` observed errors, ``(1 - alpha)^n <= delta`` requires
+    ``n >= ceil(ln(delta) / ln(1 - alpha))`` (``59`` for ``alpha = 0.05, delta = 0.05``).
+    """
+    if not _is_valid_open_prob(alpha):
+        raise CalibrationError("alpha (target_risk) must be finite and strictly between 0 and 1")
+    if not _is_valid_open_prob(delta):
+        raise CalibrationError("delta must be finite and strictly between 0 and 1")
+    alpha_f = float(alpha)
+    delta_f = float(delta)
+    n_min = max(1, int(math.floor(math.log(delta_f) / math.log1p(-alpha_f))))
+    while binomial_pvalue(0, n_min, alpha_f) > delta_f:
+        n_min += 1
+    while n_min > 1 and binomial_pvalue(0, n_min - 1, alpha_f) <= delta_f:
+        n_min -= 1
+    return n_min
+
+
+def _validate_ltt_certificate_dict(cert: dict[str, Any]) -> None:
+    if not isinstance(cert, dict):
+        raise ValueError("ltt_certificate must be a mapping")
+    if cert.get("certified") is not True or cert.get("iid_assumed") is not True:
+        raise ValueError("ltt_certificate requires certified=True and iid_assumed=True")
+    if cert.get("method") != "fixed_sequence_downward_ltt":
+        raise ValueError("ltt_certificate method must be 'fixed_sequence_downward_ltt'")
+    target_risk = cert.get("target_risk")
+    delta = cert.get("delta")
+    if not _is_valid_open_prob(target_risk) or not _is_valid_open_prob(delta):
+        raise ValueError("ltt_certificate target_risk and delta must lie in (0, 1)")
+    n_min = ltt_min_accepted_samples(float(target_risk), float(delta))
+    sample_count = cert.get("sample_count")
+    accepted_count = cert.get("accepted_count")
+    error_count = cert.get("error_count")
+    if (
+        isinstance(sample_count, bool)
+        or not isinstance(sample_count, int)
+        or isinstance(accepted_count, bool)
+        or not isinstance(accepted_count, int)
+        or isinstance(error_count, bool)
+        or not isinstance(error_count, int)
+    ):
+        raise ValueError("ltt_certificate counts must be integers")
+    if sample_count < n_min or accepted_count < n_min or accepted_count > sample_count:
+        raise ValueError(
+            f"ltt_certificate requires sample_count >= accepted_count >= n_min ({n_min})"
+        )
+    if not 0 <= error_count <= accepted_count:
+        raise ValueError("ltt_certificate error_count must lie in [0, accepted_count]")
+    if not _is_valid_closed_prob(cert.get("certified_threshold")):
+        raise ValueError("ltt_certificate certified_threshold must lie in [0, 1]")
+    pval = binomial_pvalue(error_count, accepted_count, float(target_risk))
+    if pval > float(delta) + GUARD_TOLERANCE:
+        raise ValueError("ltt_certificate fails exact binomial p_value <= delta verification")
+    by_count = cert.get("by_choice_count")
+    if by_count is not None:
+        if not isinstance(by_count, dict):
+            raise ValueError("ltt_certificate.by_choice_count must be a mapping")
+        for key, sub_cert in by_count.items():
+            if not isinstance(key, str) or not key.isdigit() or int(key) < 2:
+                raise ValueError("by_choice_count keys must be candidate counts >= 2")
+            _validate_ltt_certificate_dict(sub_cert)
 
 
 class CalibrationProfile(PublicModel):
@@ -51,6 +187,8 @@ class CalibrationProfile(PublicModel):
     nll_before: float = Field(ge=0)
     nll_after: float = Field(ge=0)
     diagnostics: dict[str, Any] | None = None
+    empirical_cutoffs: dict[str, dict[str, Any]] | None = None
+    ltt_certificate: dict[str, Any] | None = None
     created_at: str
 
     @model_validator(mode="after")
@@ -63,7 +201,86 @@ class CalibrationProfile(PublicModel):
         for scalar in (self.statement_temperature, self.score_temperature):
             if scalar is not None and (not math.isfinite(scalar) or scalar <= 0):
                 raise ValueError("primitive temperatures must be finite and positive")
+        for key, entry in (self.empirical_cutoffs or {}).items():
+            if key != "pooled" and (not key.isdigit() or int(key) < 2):
+                raise ValueError(
+                    "empirical_cutoffs keys must be 'pooled' or candidate counts of at least two"
+                )
+            if not isinstance(entry, dict):
+                raise ValueError("empirical_cutoffs entries must be mappings")
+            if entry.get("certified") is not False:
+                raise ValueError("empirical_cutoffs entries must explicitly set certified=False")
+            if "target_risk" in entry:
+                raise ValueError("empirical_cutoffs entries cannot claim certified target_risk")
+            sample_count = entry.get("sample_count")
+            if (
+                isinstance(sample_count, bool)
+                or not isinstance(sample_count, int)
+                or sample_count < 1
+            ):
+                raise ValueError("empirical_cutoffs sample_count must be a positive integer")
+            for prob_field in (
+                "abstain_threshold",
+                "margin_threshold",
+                "selective_error",
+                "coverage",
+            ):
+                if not _is_valid_closed_prob(entry.get(prob_field)):
+                    raise ValueError(f"empirical_cutoffs {prob_field} must lie in [0, 1]")
+        if self.ltt_certificate is not None:
+            _validate_ltt_certificate_dict(self.ltt_certificate)
         return self
+
+    @staticmethod
+    def _normalize_cutoff_key(option_count: int | str | None) -> str:
+        if option_count is None or option_count == "pooled":
+            return "pooled"
+        if isinstance(option_count, bool):
+            raise ValueError("option_count must be an integer >= 2 or 'pooled'")
+        if isinstance(option_count, int):
+            if option_count < 2:
+                raise ValueError("option_count must be an integer >= 2 or 'pooled'")
+            return str(option_count)
+        if isinstance(option_count, str) and option_count.isdigit() and int(option_count) >= 2:
+            return option_count
+        raise ValueError("option_count must be an integer >= 2 or 'pooled'")
+
+    def empirical_cutoff(
+        self,
+        option_count: int | str | None = None,
+        *,
+        fallback_pooled: bool = False,
+    ) -> dict[str, Any] | None:
+        """Held-out empirical validation cutoff for ``option_count`` (never certified).
+
+        Pass an integer candidate count (e.g. ``2``, ``4``, ``12``) to avoid cross-``K``
+        raw ``margin_threshold`` collapse, or ``None`` / ``"pooled"`` for the pooled
+        validation slice. Unfitted candidate counts return ``None`` unless
+        ``fallback_pooled=True`` is explicitly requested.
+        """
+        if self.empirical_cutoffs is None:
+            return None
+        key = self._normalize_cutoff_key(option_count)
+        if key in self.empirical_cutoffs:
+            return dict(self.empirical_cutoffs[key])
+        if fallback_pooled and "pooled" in self.empirical_cutoffs:
+            return dict(self.empirical_cutoffs["pooled"])
+        return None
+
+    def certified_cutoff(
+        self,
+        option_count: int | str | None = None,
+    ) -> dict[str, Any] | None:
+        """Opt-in i.i.d. downward LTT certificate, or ``None`` when uncertified."""
+        if self.ltt_certificate is None:
+            return None
+        key = self._normalize_cutoff_key(option_count)
+        if key == "pooled":
+            return dict(self.ltt_certificate)
+        by_count = self.ltt_certificate.get("by_choice_count")
+        if isinstance(by_count, dict) and key in by_count:
+            return dict(by_count[key])
+        return None
 
     def temperature_for(self, choice_count: int) -> float:
         """The choice temperature applied to a choice request with this many candidates."""
@@ -809,6 +1026,24 @@ def fit_temperature(
         weighted_nll_before += n_ord * _nll(ordinal_rows, ordinal_labels, 1.0)
         weighted_nll_after += n_ord * _nll(ordinal_rows, ordinal_labels, score_temperature)
 
+    empirical_cutoffs: dict[str, dict[str, Any]] | None = None
+    if has_choice and validation_rows and validation_labels:
+        val_choice_temp: float | dict[int, float] = (
+            {
+                len(row): float((temperatures or {}).get(str(len(row)), temperature))
+                for row in validation_rows
+            }
+            if temperatures
+            else temperature
+        )
+        empirical_cutoffs = compute_empirical_cutoffs(
+            validation_rows,
+            validation_labels,
+            temperature=val_choice_temp,
+            cluster_ids=validation_cluster_ids,
+            seed_ids=validation_seed_ids,
+        )
+
     return CalibrationProfile(
         temperature=temperature,
         temperatures=temperatures,
@@ -828,8 +1063,336 @@ def fit_temperature(
         nll_before=weighted_nll_before / total_samples,
         nll_after=weighted_nll_after / total_samples,
         diagnostics=diagnostics,
+        empirical_cutoffs=empirical_cutoffs,
+        ltt_certificate=None,
         created_at=datetime.now(timezone.utc).isoformat(),
     )
+
+
+def _select_empirical_threshold(
+    scores: Sequence[float],
+    errors: Sequence[int],
+    *,
+    nominal_selective_error: float,
+    min_coverage: float,
+) -> tuple[float, float, float, int, str]:
+    """Select an empirical validation threshold without claiming finite-sample guarantees."""
+    total = len(scores)
+    min_accepted = 1 if total < 4 else max(1, math.ceil(min_coverage * total))
+    candidates = sorted({0.0, *(float(s) for s in scores)})
+
+    achievable: list[tuple[int, float, float, int]] = []
+    fallback: list[tuple[float, int, float, int]] = []
+    for tau in candidates:
+        accepted_errors = [err for score, err in zip(scores, errors) if score >= tau]
+        acc_count = len(accepted_errors)
+        if acc_count < min_accepted:
+            continue
+        sel_err = math.fsum(accepted_errors) / acc_count
+        if sel_err <= nominal_selective_error + GUARD_TOLERANCE:
+            achievable.append((-acc_count, tau, sel_err, acc_count))
+        fallback.append((sel_err, -acc_count, tau, acc_count))
+
+    if achievable:
+        _, best_tau, best_err, best_count = min(achievable)
+        rule = f"empirical_selective_error<={nominal_selective_error:g}"
+    else:
+        best_err, _, best_tau, best_count = min(fallback)
+        rule = f"min_selective_error_at_coverage>={min_coverage:g}"
+    return best_tau, best_err, best_count / total, best_count, rule
+
+
+def _empirical_slice_entry(
+    probs_list: Sequence[Sequence[float]],
+    labels: Sequence[int],
+    *,
+    option_count: int | None,
+    cluster_ids: Sequence[str] | None,
+    seed_ids: Sequence[str] | None,
+    nominal_selective_error: float,
+    min_coverage: float,
+) -> dict[str, Any]:
+    total = len(probs_list)
+    tops: list[float] = []
+    margins: list[float] = []
+    errors: list[int] = []
+    for probs, label in zip(probs_list, labels):
+        pred = max(range(len(probs)), key=probs.__getitem__)
+        tops.append(float(probs[pred]))
+        margins.append(float(margin(probs)))
+        errors.append(1 if pred != label else 0)
+
+    full_err = math.fsum(errors) / total
+    tau_top, err_top, cov_top, acc_top, rule_top = _select_empirical_threshold(
+        tops,
+        errors,
+        nominal_selective_error=nominal_selective_error,
+        min_coverage=min_coverage,
+    )
+    tau_mar, err_mar, cov_mar, acc_mar, rule_mar = _select_empirical_threshold(
+        margins,
+        errors,
+        nominal_selective_error=nominal_selective_error,
+        min_coverage=min_coverage,
+    )
+    return {
+        "certified": False,
+        "estimate_type": "empirical_validation",
+        "source": "validation_split",
+        "option_count": option_count,
+        "sample_count": total,
+        "seed_count": len({str(s) for s in seed_ids}) if seed_ids is not None else None,
+        "cluster_count": len({str(c) for c in cluster_ids}) if cluster_ids is not None else None,
+        "nominal_selective_error": float(nominal_selective_error),
+        "selection_rule": rule_top,
+        "margin_selection_rule": rule_mar,
+        "full_coverage_selective_error": full_err,
+        "abstain_threshold": tau_top,
+        "selective_error": err_top,
+        "coverage": cov_top,
+        "accepted_count": acc_top,
+        "margin_threshold": tau_mar,
+        "margin_selective_error": err_mar,
+        "margin_coverage": cov_mar,
+        "margin_accepted_count": acc_mar,
+        "min_observed_top_probability": min(tops),
+        "min_observed_margin": min(margins),
+    }
+
+
+def compute_empirical_cutoffs(
+    validation_rows: Sequence[Sequence[float]],
+    validation_labels: Sequence[int],
+    *,
+    profile: CalibrationProfile | None = None,
+    temperature: float | dict[int, float] = 1.0,
+    cluster_ids: Sequence[str] | None = None,
+    seed_ids: Sequence[str] | None = None,
+    nominal_selective_error: float = EMPIRICAL_NOMINAL_SELECTIVE_ERROR,
+    min_coverage: float = EMPIRICAL_MIN_COVERAGE,
+) -> dict[str, dict[str, Any]]:
+    """Compute held-out empirical validation per-``K`` and pooled cutoffs (never certified)."""
+    if not validation_rows or len(validation_rows) != len(validation_labels):
+        raise CalibrationError("Provide equally sized, nonempty validation rows and labels")
+    if profile is not None and temperature != 1.0:
+        raise CalibrationError("Pass either profile or temperature, not both")
+    if not _is_valid_open_prob(nominal_selective_error):
+        raise CalibrationError("nominal_selective_error must lie strictly between 0 and 1")
+    if not _is_valid_open_prob(min_coverage):
+        raise CalibrationError("min_coverage must lie strictly between 0 and 1")
+    _validate_rows_and_labels(
+        validation_rows,
+        validation_labels,
+        name="Validation",
+        cluster_ids=cluster_ids,
+        seed_ids=seed_ids,
+    )
+
+    calibrated: list[list[float]] = [
+        profile.transform(row)
+        if profile is not None
+        else softmax(row, _temp_for_row(row, idx, temperature))
+        for idx, row in enumerate(validation_rows)
+    ]
+
+    grouped: dict[int, list[int]] = defaultdict(list)
+    for idx, row in enumerate(validation_rows):
+        grouped[len(row)].append(idx)
+
+    cutoffs: dict[str, dict[str, Any]] = {}
+    for count in sorted(grouped):
+        idxs = grouped[count]
+        cutoffs[str(count)] = _empirical_slice_entry(
+            [calibrated[i] for i in idxs],
+            [validation_labels[i] for i in idxs],
+            option_count=count,
+            cluster_ids=[cluster_ids[i] for i in idxs] if cluster_ids is not None else None,
+            seed_ids=[seed_ids[i] for i in idxs] if seed_ids is not None else None,
+            nominal_selective_error=nominal_selective_error,
+            min_coverage=min_coverage,
+        )
+    cutoffs["pooled"] = _empirical_slice_entry(
+        calibrated,
+        validation_labels,
+        option_count=None,
+        cluster_ids=cluster_ids,
+        seed_ids=seed_ids,
+        nominal_selective_error=nominal_selective_error,
+        min_coverage=min_coverage,
+    )
+    return cutoffs
+
+
+def fit_ltt_cutoff(
+    score_rows: Sequence[Sequence[float]],
+    labels: Sequence[int],
+    *,
+    target_risk: float,
+    delta: float = 0.05,
+    iid: bool = False,
+    profile: CalibrationProfile | None = None,
+    temperature: float | dict[int, float] = 1.0,
+    metric: Literal["abstain_threshold", "margin_threshold"] = "abstain_threshold",
+    thresholds: Sequence[float] | None = None,
+    grid_size: int = 1000,
+    cluster_ids: Sequence[str] | None = None,
+    seed_ids: Sequence[str] | None = None,
+    dataset_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Fixed-sequence downward Learn-Then-Test for ``P(error | S >= tau) <= target_risk``.
+
+    Requires explicit ``iid=True`` on genuinely independent held-out examples and
+    uses pure-Python ``math.lgamma`` exact binomial p-values at FWER level ``delta``.
+    Because conditional selective error ``P(error | S >= tau)`` is non-monotone,
+    testing starts at the highest descending grid threshold ``tau_1`` whose unlabeled
+    accepted count satisfies ``n(tau_1) >= n_min`` (without inspecting labels) and
+    stops immediately at the first threshold ``tau_m`` where ``p_val > delta``.
+    """
+    if not isinstance(iid, bool) or not iid:
+        raise CalibrationError(
+            "Finite-sample LTT risk certification requires iid=True (--iid) on independent data"
+        )
+    if dataset_sha256 is not None and dataset_sha256 == CORE_DATASET_SHA256:
+        raise CalibrationError(
+            "Refusing --iid LTT certification on built-in correlated core.jsonl dataset "
+            "(11-13x perturbation copies and small seed counts violate i.i.d. assumptions)"
+        )
+    if not _is_valid_open_prob(target_risk):
+        raise CalibrationError("target_risk must be finite and strictly between 0 and 1")
+    if not _is_valid_open_prob(delta):
+        raise CalibrationError("delta must be finite and strictly between 0 and 1")
+    if metric not in ("abstain_threshold", "margin_threshold"):
+        raise CalibrationError("metric must be 'abstain_threshold' or 'margin_threshold'")
+    if profile is not None and temperature != 1.0:
+        raise CalibrationError("Pass either profile or temperature, not both")
+    if not score_rows or len(score_rows) != len(labels):
+        raise CalibrationError("Provide equally sized, nonempty score rows and labels")
+    _validate_rows_and_labels(
+        score_rows,
+        labels,
+        name="LTT validation",
+        cluster_ids=cluster_ids,
+        seed_ids=seed_ids,
+    )
+
+    if seed_ids is not None and len({str(s) for s in seed_ids}) < len(seed_ids):
+        raise CalibrationError(
+            "Refusing --iid LTT certification: duplicate seed/base_id perturbation clusters detected"
+        )
+    if cluster_ids is not None and len({str(c) for c in cluster_ids}) < len(cluster_ids):
+        raise CalibrationError(
+            "Refusing --iid LTT certification: duplicate cluster/group_id entries detected"
+        )
+
+    alpha_f = float(target_risk)
+    delta_f = float(delta)
+    n_min = ltt_min_accepted_samples(alpha_f, delta_f)
+    total = len(score_rows)
+    if total < n_min:
+        raise CalibrationError(
+            f"Sample count N={total} is below the minimum n_min={n_min} zero-error i.i.d. "
+            f"examples required to certify target_risk={alpha_f:g} at confidence={1.0 - delta_f:g} "
+            f"(delta={delta_f:g})"
+        )
+
+    if thresholds is not None:
+        raw_grid = list(thresholds)
+        if not raw_grid or any(not _is_valid_closed_prob(t) for t in raw_grid):
+            raise CalibrationError("thresholds must be a nonempty sequence of values in [0, 1]")
+        candidate_grid = sorted({float(t) for t in raw_grid}, reverse=True)
+    else:
+        if isinstance(grid_size, bool) or not isinstance(grid_size, int) or grid_size < 1:
+            raise CalibrationError("grid_size must be a positive integer")
+        candidate_grid = [step / grid_size for step in range(grid_size, -1, -1)]
+
+    scores: list[float] = []
+    errors: list[int] = []
+    for idx, (row, label) in enumerate(zip(score_rows, labels)):
+        probs = (
+            profile.transform(row)
+            if profile is not None
+            else softmax(row, _temp_for_row(row, idx, temperature))
+        )
+        pred = max(range(len(probs)), key=probs.__getitem__)
+        score = float(probs[pred]) if metric == "abstain_threshold" else float(margin(probs))
+        scores.append(score)
+        errors.append(1 if pred != label else 0)
+
+    # Sort descending by unlabeled score once so accepted counts n(tau) and error counts e(tau)
+    # update monotonically as tau steps downward across candidate_grid.
+    unlabeled_sorted = sorted(scores, reverse=True)
+    # Choose starting threshold tau_1 using ONLY unlabeled scores: highest grid point with n >= n_min.
+    cutoff_score_for_n_min = unlabeled_sorted[n_min - 1]
+    eligible_grid = [tau for tau in candidate_grid if tau <= cutoff_score_for_n_min]
+    if not eligible_grid:
+        raise CalibrationError(
+            f"No threshold in grid accepts at least n_min={n_min} examples "
+            f"(n_min-th highest score is {cutoff_score_for_n_min:.6g})"
+        )
+
+    paired_sorted = sorted(zip(scores, errors), key=lambda item: item[0], reverse=True)
+    ptr = 0
+    accepted = 0
+    err_sum = 0
+
+    last_certified: dict[str, Any] | None = None
+    stopped_tau: float | None = None
+    stopped_pval: float | None = None
+    tested_steps = 0
+
+    for tau in eligible_grid:
+        while ptr < total and paired_sorted[ptr][0] >= tau:
+            accepted += 1
+            err_sum += paired_sorted[ptr][1]
+            ptr += 1
+        pval = binomial_pvalue(err_sum, accepted, alpha_f)
+        tested_steps += 1
+        if pval <= delta_f:
+            last_certified = {
+                "threshold": tau,
+                "accepted_count": accepted,
+                "error_count": err_sum,
+                "p_value": pval,
+            }
+        else:
+            stopped_tau = tau
+            stopped_pval = pval
+            break
+
+    if last_certified is None:
+        raise CalibrationError(
+            f"Cannot certify target_risk={alpha_f:g} at confidence={1.0 - delta_f:g} "
+            f"(delta={delta_f:g}): starting threshold tau_1={eligible_grid[0]:.6g} had "
+            f"{err_sum}/{accepted} errors (p_value={stopped_pval:.6g} > delta={delta_f:g})"
+        )
+
+    cert_tau = float(last_certified["threshold"])
+    cert_n = int(last_certified["accepted_count"])
+    cert_e = int(last_certified["error_count"])
+    return {
+        "certified": True,
+        "method": "fixed_sequence_downward_ltt",
+        "iid_assumed": True,
+        "metric": metric,
+        "target_risk": alpha_f,
+        "delta": delta_f,
+        "confidence_level": 1.0 - delta_f,
+        "min_required_accepted": n_min,
+        "sample_count": total,
+        "grid_size": len(eligible_grid),
+        "start_threshold": float(eligible_grid[0]),
+        "certified_threshold": cert_tau,
+        "abstain_threshold": cert_tau if metric == "abstain_threshold" else None,
+        "margin_threshold": cert_tau if metric == "margin_threshold" else None,
+        "accepted_count": cert_n,
+        "error_count": cert_e,
+        "empirical_selective_error": cert_e / cert_n,
+        "coverage": cert_n / total,
+        "p_value": float(last_certified["p_value"]),
+        "stopped_at_threshold": stopped_tau,
+        "stopped_p_value": stopped_pval,
+        "tested_steps": tested_steps,
+    }
 
 
 BUNDLED_PROFILES = Path(__file__).parent / "profiles"

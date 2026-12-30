@@ -79,15 +79,96 @@ guards its already calibrated choice and statement logits at `T = 1.0`
 ordinal scores. `qwen35` remains unshipped because raw scores already beat a
 fitted scalar on validation.
 
-### Per-count choice temperatures and margin thresholds
+### Per-count choice temperatures and empirical validation cutoffs
 
 Scaling each choice candidate count by its own temperature makes distributions
 better calibrated **within** a candidate count and **not comparable across
-counts**. Choose `abstain_threshold` and `margin_threshold` per candidate count
-when a per-count profile is loaded, and read `objective_by_choice_count` in
-benchmark reports rather than only the pooled margin curve. Pass `--pooled` (or
-`per_choice_count=False`) when a single cross-count choice temperature is
-required.
+counts**. Even before temperature scaling, a top-two margin of `0.20` means
+weak `[0.60, 0.40]` confidence at `K = 2` (`1/K = 0.50`) versus more than `3×`
+uniform probability mass at `K = 12` (`1/K = 0.0833`). Applying a single pooled
+margin threshold across candidate counts either masks binary errors (on
+`lightning` and `saif`, `100%`-accurate `K = 4` and `K = 12` validation slices
+dilute `K = 2` error below `5%`) or collapses multi-way coverage to zero (on
+`base`, pooled `margin_threshold = 0.5703` exceeds every `K = 4` validation
+margin).
+
+Every bundled profile therefore records held-out **empirical** per-`K` and
+pooled validation cutoffs under `profile.empirical_cutoffs` (`"2"`, `"4"`,
+`"12"`, and `"pooled"`), queried via `profile.empirical_cutoff(option_count)`:
+
+```python
+cutoff = model.calibration.empirical_cutoff(len(choices))
+result = model.choose(
+    state=state,
+    question=question,
+    choices=choices,
+    abstain_threshold=cutoff["abstain_threshold"] if cutoff else None,
+)
+```
+
+`profile.empirical_cutoff(K)` returns `None` for unseen option counts `K`
+unless `fallback_pooled=True` is requested explicitly, preventing silent
+cross-`K` margin collapse. Pass `--pooled` (or `per_choice_count=False`) when a
+single cross-count choice temperature is required.
+
+### Why bundled profiles never claim finite-sample `target_risk` certificates
+
+Certifying conditional selective error `P(error | S >= tau) <= alpha` at
+confidence `1 - delta` requires at least
+
+```text
+n_min = ceil(ln(delta) / ln(1 - alpha))
+```
+
+independent and identically distributed zero-error accepted examples (`n_min = 59`
+for `alpha = 0.05` at `95%` confidence `delta = 0.05`, since `0.95^58 = 0.0510 > 0.05`
+and `0.95^59 = 0.0485 <= 0.05`).
+
+`benchmarks/datasets/core.jsonl` cannot support finite-sample risk certificates:
+
+1. **Correlated perturbation clusters and small seed counts:** `core.jsonl`
+   expands each synthetic scenario across `11–13×` deterministic perturbations
+   (`uppercase`, `lowercase`, `quoted_state`, `distractor_*`, `option_rotation`,
+   etc.). Its choice `calibration` split has only `32`, `16`, and `9` unique
+   seeds for `K = 2, 4, 12` (`18`, `4`, and `6` unique seeds in `validation`),
+   all well below `59` independent units.
+2. **Non-monotone conditional selective error:** `P(error | S >= tau)` is not
+   monotone decreasing as `tau` decreases, so scanning thresholds globally or
+   ignoring family-wise error control invalidates coverage of the risk bound.
+
+Accordingly, every shipped profile keeps `ltt_certificate: null` and marks all
+`empirical_cutoffs` entries `"certified": false`.
+
+### Opt-in `--iid` downward fixed-sequence Learn-Then-Test (LTT)
+
+When you supply your own genuinely independent held-out `validation` split with
+at least `n_min` i.i.d. examples (one unique `id` and `group_id` per
+independent unit, with no perturbation `base_id` copies), you can opt into
+pure-Python fixed-sequence downward Learn-Then-Test (`fit_ltt_cutoff(..., iid=True)`
+or `opendecision calibrate --target-risk <alpha> [--delta 0.05] --iid`):
+
+```bash
+opendecision calibrate --model base --device mps \
+  --target-risk 0.05 --delta 0.05 --iid \
+  --dataset my_iid_decisions.jsonl --output calibrated_certified.json
+```
+
+When `--target-risk` is enabled:
+
+- Temperature scaling fits on `calibration` alone (using out-of-bag cluster
+  guards without peeking at `validation` labels), reserving `validation`
+  strictly for LTT hypothesis testing.
+- Using **only unlabeled validation scores**, the descending threshold grid
+  `tau_1 > tau_2 > ... > tau_M` starts at the highest threshold `tau_1`
+  accepting at least `n_min` examples (`n(tau_1) >= n_min`), avoiding trivial
+  small-sample non-rejection at `tau = 1.0` without label snooping.
+- Exact binomial p-values
+  `p_val(e, n, alpha) = sum_{j=0}^{e} C(n, j) * alpha^j * (1 - alpha)^(n - j)`
+  are evaluated in log space (`math.lgamma` + log-sum-exp, zero SciPy/NumPy)
+  downward from `tau_1`, stopping immediately at the **first** `tau_m` where
+  `p_val > delta` and returning `tau_{m-1}` (or raising `CalibrationError` if
+  `--iid` is omitted, correlated clusters / `core.jsonl` are detected,
+  `N < n_min`, or `tau_1` itself fails `p_val <= delta`).
 
 ### Effective distributions and thresholds
 

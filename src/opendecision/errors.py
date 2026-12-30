@@ -14,4 +14,4 @@ class ModelNotAvailableError(BackendError):
 
 
 class CalibrationError(OpenDecisionError):
-    """A calibration profile is invalid or incompatible with the model."""
+    """A calibration profile or risk-control request is invalid or incompatible."""

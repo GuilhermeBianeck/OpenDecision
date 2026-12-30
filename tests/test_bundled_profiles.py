@@ -26,6 +26,22 @@ def _assert_decoupled_guarded_profile(profile: CalibrationProfile) -> None:
         val = bucket["validation"]
         if val is not None:
             assert val["ece_selected"] <= val["ece_baseline"] + 1e-12
+    assert profile.ltt_certificate is None
+    assert profile.certified_cutoff() is None
+    assert profile.empirical_cutoffs is not None
+    assert set(profile.empirical_cutoffs) == {"2", "4", "12", "pooled"}
+    for key, expected_n in (("2", 234), ("4", 52), ("12", 78), ("pooled", 364)):
+        cutoff = profile.empirical_cutoff(key)
+        assert cutoff is not None
+        assert cutoff["certified"] is False
+        assert "target_risk" not in cutoff
+        assert cutoff["sample_count"] == expected_n
+        assert 0.0 <= cutoff["abstain_threshold"] <= 1.0
+        assert 0.0 <= cutoff["margin_threshold"] <= 1.0
+        assert 0.0 <= cutoff["selective_error"] <= 1.0
+        assert 0.0 < cutoff["coverage"] <= 1.0
+    assert profile.empirical_cutoff(7) is None
+    assert profile.empirical_cutoff(7, fallback_pooled=True) == profile.empirical_cutoff("pooled")
 
 
 def test_base_ships_mps_and_cpu_profiles_and_uses_them_by_default():
@@ -105,3 +121,34 @@ def test_backends_without_a_shipped_profile_are_unchanged():
 def test_cli_profile_values():
     assert _profile(None) is None
     assert _profile("none") is False
+
+
+def test_no_bundled_or_repo_profile_claims_target_risk_or_certified_ltt():
+    """Bundled core.jsonl profiles must never claim finite-sample target_risk / LTT guarantees."""
+    import json
+    from pathlib import Path
+
+    repo_calibration_dir = Path(__file__).resolve().parents[1] / "calibration"
+    bundled_files = sorted(BUNDLED_PROFILES.glob("*.json"))
+    repo_files = sorted(repo_calibration_dir.glob("*.json"))
+    assert len(bundled_files) >= 5
+
+    for path in [*bundled_files, *repo_files]:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        profile = CalibrationProfile.load(path)
+        assert profile.ltt_certificate is None, f"{path} unexpectedly carries an LTT certificate"
+        assert profile.certified_cutoff() is None
+        assert profile.certified_cutoff(2) is None
+        assert raw.get("ltt_certificate") is None
+        assert "target_risk" not in raw
+        assert "certified_cutoffs" not in raw
+        for key, entry in (profile.empirical_cutoffs or {}).items():
+            assert entry["certified"] is False, (
+                f"{path} empirical_cutoffs[{key}] is marked certified"
+            )
+            assert "target_risk" not in entry
+
+    for mirrored in ("base.json", "base-float32.json"):
+        assert CalibrationProfile.load(repo_calibration_dir / mirrored) == CalibrationProfile.load(
+            BUNDLED_PROFILES / mirrored
+        )

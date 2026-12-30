@@ -1,7 +1,8 @@
 """OpenDecision: local finite-choice scoring with explicit uncertainty."""
 
 from .api import DecisionModel
-from .calibration import CalibrationProfile, fit_temperature
+from .calibration import CalibrationProfile, fit_ltt_cutoff, fit_temperature
+from .errors import CalibrationError
 from .schemas import (
     BooleanQuestion,
     BooleanResult,
@@ -36,6 +37,8 @@ __all__ = [
     "ScoreRequest",
     "ScoreResult",
     "StatementRequest",
+    "CalibrationError",
     "CalibrationProfile",
+    "fit_ltt_cutoff",
     "fit_temperature",
 ]

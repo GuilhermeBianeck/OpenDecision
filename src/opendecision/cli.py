@@ -203,6 +203,33 @@ def build_parser() -> argparse.ArgumentParser:
             "pretrained zero-shot checkpoints"
         ),
     )
+    calibrate.add_argument(
+        "--target-risk",
+        type=float,
+        default=None,
+        metavar="ALPHA",
+        help=(
+            "Opt-in finite-sample conditional selective error target P(error | answered) <= ALPHA "
+            "via downward fixed-sequence Learn-Then-Test (requires --iid and held-out validation)"
+        ),
+    )
+    calibrate.add_argument(
+        "--delta",
+        type=float,
+        default=0.05,
+        help="Family-wise error level for --target-risk LTT certification (default: 0.05)",
+    )
+    calibrate.add_argument(
+        "--iid",
+        action="store_true",
+        help="Assert held-out validation rows are independent and identically distributed for LTT",
+    )
+    calibrate.add_argument(
+        "--ltt-metric",
+        default="abstain_threshold",
+        choices=("abstain_threshold", "margin_threshold"),
+        help="Confidence statistic certified by --target-risk LTT (default: abstain_threshold)",
+    )
     return parser
 
 
@@ -572,13 +599,42 @@ def _held_out_effect(
 
 def _calibrate(args: argparse.Namespace) -> dict[str, Any]:
     from opendecision.benchmark import load_dataset
-    from opendecision.calibration import fit_temperature
+    from opendecision.calibration import (
+        CORE_DATASET_SHA256,
+        CalibrationError,
+        CalibrationProfile,
+        compute_empirical_cutoffs,
+        fit_ltt_cutoff,
+        fit_temperature,
+        ltt_min_accepted_samples,
+    )
 
     if args.calibration not in (None, "none"):
         raise ValueError(
             "Fit a new profile without --calibration; existing calibration cannot be chained"
         )
     args.calibration = "none"  # fit raw scores, never on top of a shipped profile
+
+    target_risk = getattr(args, "target_risk", None)
+    delta = getattr(args, "delta", 0.05)
+    iid = bool(getattr(args, "iid", False))
+    ltt_metric = getattr(args, "ltt_metric", "abstain_threshold")
+
+    if iid and target_risk is None:
+        raise CalibrationError("--iid requires --target-risk <alpha>")
+    if target_risk is not None:
+        if not iid:
+            raise CalibrationError(
+                "--target-risk finite-sample LTT certification requires --iid on independent data"
+            )
+        n_min = ltt_min_accepted_samples(target_risk, delta)
+        if args.no_validation:
+            raise CalibrationError(
+                "--target-risk LTT certification requires held-out validation data "
+                "(cannot combine with --no-validation)"
+            )
+    else:
+        n_min = None
 
     fit_splits = (
         {"calibration", "train"} if getattr(args, "include_train", False) else {"calibration"}
@@ -603,18 +659,69 @@ def _calibrate(args: argparse.Namespace) -> dict[str, Any]:
             )
         ]
 
+    dataset_sha256 = hashlib.sha256(args.dataset.read_bytes()).hexdigest()
+    if target_risk is not None and dataset_sha256 == CORE_DATASET_SHA256:
+        raise CalibrationError(
+            "Refusing --iid LTT certification on built-in correlated core.jsonl dataset "
+            "(11-13x perturbation copies and small seed counts violate i.i.d. assumptions)"
+        )
+
     dataset = load_dataset(args.dataset)
     cases = labeled(fit_splits)
     if not cases:
         raise ValueError("Dataset has no labeled objective examples in the calibration split")
+    validation = [] if args.no_validation else labeled({"validation"})
+
+    if target_risk is not None:
+        assert n_min is not None
+        if not validation:
+            raise CalibrationError(
+                "Dataset has no labeled validation examples required for --target-risk LTT"
+            )
+        if any(
+            case.variant != "base" or (case.base_id is not None and case.base_id != case.id)
+            for case in validation
+        ):
+            raise CalibrationError(
+                "Refusing --iid LTT certification: validation split contains perturbation "
+                "variants or base_id copies"
+            )
+        ltt_cases = [c for c in validation if c.kind == "choice"] or [
+            c for c in validation if c.kind == "boolean"
+        ]
+        if not ltt_cases:
+            raise CalibrationError(
+                "Validation split has no labeled choice or boolean examples for --target-risk LTT"
+            )
+        ltt_seed_ids = [c.base_id or c.id for c in ltt_cases]
+        if len(set(ltt_seed_ids)) < len(ltt_seed_ids):
+            raise CalibrationError(
+                "Refusing --iid LTT certification: duplicate base_id seed clusters detected"
+            )
+        ltt_group_ids = [c.group_id for c in ltt_cases]
+        if len(set(ltt_group_ids)) < len(ltt_group_ids):
+            raise CalibrationError(
+                "Refusing --iid LTT certification: duplicate group_id clusters detected in "
+                "validation split (assign one unique group_id per independent unit)"
+            )
+        if len(ltt_cases) < n_min:
+            raise CalibrationError(
+                f"Validation split has N={len(ltt_cases)} i.i.d. examples, below the minimum "
+                f"n_min={n_min} zero-error examples required to certify target_risk={target_risk:g} "
+                f"at confidence={1.0 - delta:g} (delta={delta:g})"
+            )
+
     engine = _load_model(args)
     cal_data = _calibration_primitives(engine, cases)
-    validation = [] if args.no_validation else labeled({"validation"})
     val_data = _calibration_primitives(engine, validation) if validation else None
 
     c_rows, c_targets, c_groups, c_seeds = cal_data["choice"]
     st_rows, st_targets, st_groups, st_seeds = cal_data["statement"]
     sc_rows, sc_targets, sc_groups, sc_seeds = cal_data["score"]
+
+    # Reserve held-out validation strictly for LTT hypothesis testing when --target-risk is set
+    # so temperature selection never peeks at validation labels prior to fixed-sequence testing.
+    guard_val = None if target_risk is not None else val_data
 
     backend = engine.backend
     profile = fit_temperature(
@@ -627,52 +734,126 @@ def _calibrate(args: argparse.Namespace) -> dict[str, Any]:
         max_length=engine.max_length,
         precision=backend.precision,  # resolved during the scoring above
         task_family="objective_agent_control",
-        dataset_sha256=hashlib.sha256(args.dataset.read_bytes()).hexdigest(),
+        dataset_sha256=dataset_sha256,
         per_choice_count=not args.pooled,
         min_rows_per_count=args.min_rows_per_count,
         cluster_ids=c_groups if c_rows else None,
         seed_ids=c_seeds if c_rows else None,
-        validation_rows=val_data["choice"][0] if (val_data and val_data["choice"][0]) else None,
-        validation_labels=val_data["choice"][1] if (val_data and val_data["choice"][0]) else None,
+        validation_rows=(
+            guard_val["choice"][0] if (guard_val and guard_val["choice"][0]) else None
+        ),
+        validation_labels=(
+            guard_val["choice"][1] if (guard_val and guard_val["choice"][0]) else None
+        ),
         validation_cluster_ids=(
-            val_data["choice"][2] if (val_data and val_data["choice"][0]) else None
+            guard_val["choice"][2] if (guard_val and guard_val["choice"][0]) else None
         ),
         validation_seed_ids=(
-            val_data["choice"][3] if (val_data and val_data["choice"][0]) else None
+            guard_val["choice"][3] if (guard_val and guard_val["choice"][0]) else None
         ),
         statement_rows=st_rows or None,
         statement_labels=st_targets if st_rows else None,
         statement_cluster_ids=st_groups if st_rows else None,
         statement_seed_ids=st_seeds if st_rows else None,
         validation_statement_rows=(
-            val_data["statement"][0] if (val_data and val_data["statement"][0]) else None
+            guard_val["statement"][0] if (guard_val and guard_val["statement"][0]) else None
         ),
         validation_statement_labels=(
-            val_data["statement"][1] if (val_data and val_data["statement"][0]) else None
+            guard_val["statement"][1] if (guard_val and guard_val["statement"][0]) else None
         ),
         validation_statement_cluster_ids=(
-            val_data["statement"][2] if (val_data and val_data["statement"][0]) else None
+            guard_val["statement"][2] if (guard_val and guard_val["statement"][0]) else None
         ),
         validation_statement_seed_ids=(
-            val_data["statement"][3] if (val_data and val_data["statement"][0]) else None
+            guard_val["statement"][3] if (guard_val and guard_val["statement"][0]) else None
         ),
         ordinal_rows=sc_rows or None,
         ordinal_labels=sc_targets if sc_rows else None,
         ordinal_cluster_ids=sc_groups if sc_rows else None,
         ordinal_seed_ids=sc_seeds if sc_rows else None,
         validation_ordinal_rows=(
-            val_data["score"][0] if (val_data and val_data["score"][0]) else None
+            guard_val["score"][0] if (guard_val and guard_val["score"][0]) else None
         ),
         validation_ordinal_labels=(
-            val_data["score"][1] if (val_data and val_data["score"][0]) else None
+            guard_val["score"][1] if (guard_val and guard_val["score"][0]) else None
         ),
         validation_ordinal_cluster_ids=(
-            val_data["score"][2] if (val_data and val_data["score"][0]) else None
+            guard_val["score"][2] if (guard_val and guard_val["score"][0]) else None
         ),
         validation_ordinal_seed_ids=(
-            val_data["score"][3] if (val_data and val_data["score"][0]) else None
+            guard_val["score"][3] if (guard_val and guard_val["score"][0]) else None
         ),
     )
+
+    if target_risk is not None and val_data is not None:
+        assert n_min is not None
+        if val_data["choice"][0]:
+            v_rows, v_targets, v_groups, v_seeds = val_data["choice"]
+            emp_cutoffs = compute_empirical_cutoffs(
+                v_rows,
+                v_targets,
+                profile=profile,
+                cluster_ids=v_groups,
+                seed_ids=v_seeds,
+            )
+            cert = fit_ltt_cutoff(
+                v_rows,
+                v_targets,
+                target_risk=target_risk,
+                delta=delta,
+                iid=True,
+                profile=profile,
+                metric=ltt_metric,
+                cluster_ids=v_groups,
+                seed_ids=v_seeds,
+                dataset_sha256=dataset_sha256,
+            )
+            if not args.pooled:
+                by_k: dict[str, dict[str, Any]] = {}
+                for count in sorted({len(r) for r in v_rows}):
+                    idxs = [i for i, r in enumerate(v_rows) if len(r) == count]
+                    if len(idxs) < n_min:
+                        continue
+                    try:
+                        by_k[str(count)] = fit_ltt_cutoff(
+                            [v_rows[i] for i in idxs],
+                            [v_targets[i] for i in idxs],
+                            target_risk=target_risk,
+                            delta=delta,
+                            iid=True,
+                            profile=profile,
+                            metric=ltt_metric,
+                            cluster_ids=[v_groups[i] for i in idxs],
+                            seed_ids=[v_seeds[i] for i in idxs],
+                            dataset_sha256=dataset_sha256,
+                        )
+                    except CalibrationError:
+                        continue
+                if by_k:
+                    cert["by_choice_count"] = by_k
+        else:
+            v_rows, v_targets, v_groups, v_seeds = val_data["statement"]
+            emp_cutoffs = profile.empirical_cutoffs
+            cert = fit_ltt_cutoff(
+                v_rows,
+                v_targets,
+                target_risk=target_risk,
+                delta=delta,
+                iid=True,
+                temperature=profile.effective_statement_temperature,
+                metric=ltt_metric,
+                cluster_ids=v_groups,
+                seed_ids=v_seeds,
+                dataset_sha256=dataset_sha256,
+            )
+        profile = CalibrationProfile.model_validate(
+            {
+                **profile.model_dump(),
+                "empirical_cutoffs": emp_cutoffs,
+                "ltt_certificate": cert,
+            }
+        )
+
     profile.save(args.output)
     all_rows = [*c_rows, *st_rows, *sc_rows]
     report: dict[str, Any] = {
