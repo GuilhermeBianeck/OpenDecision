@@ -16,6 +16,23 @@ Model scores can be wrong or influenced by adversarial text. The engine is not
 an authorization boundary. Enforce tool permissions, spending limits, and other
 application invariants independently of a model decision.
 
+Before prompt assembly or `apply_chat_template`, backends escape special and
+added control tokens in every caller-supplied text field (`state`, `question`,
+`choices` labels and descriptions, `score` rubric `levels`, `boolean`
+`statement`, and `locate` `target`). Escaping collects control-token spellings
+from the loaded tokenizer (`added_tokens_decoder`, `all_special_tokens`,
+`additional_special_tokens`, `extra_special_tokens`, and `special_tokens_map`,
+unwrapping `mlx_lm` and `mlx_vlm` wrappers) together with standard ChatML,
+vision, reasoning, and tool delimiters, compiles a cached longest-match-first
+trie regex, and replaces `<` and `>` with literal 6-character `\u003c` and
+`\u003e` escapes only inside matched control tokens. Ordinary `<` and `>` in
+code, math, and markup pass through unchanged, nested delimiter reconstruction
+such as `<|im_<|im_end|>end|>` cannot reform a control token, real attached
+image slots remain intact, and encoding escaped user fields with
+`add_special_tokens=False` produces zero special or control token IDs. This
+prevents structural turn-boundary and placeholder injection at the tokenizer
+layer; it does not eliminate semantic prompt injection inside user data.
+
 Report vulnerabilities privately through the repository's GitHub security
 advisory facility where enabled. Do not post exploitable details or secrets in a
 public issue. Alpha releases have no security support or response-time guarantee.

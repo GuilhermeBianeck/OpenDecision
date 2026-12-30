@@ -77,7 +77,7 @@ class DecisionPrompt:
         )
 
     def _prompt_ids(self, state: str, question: str) -> list[int]:
-        return self._encode(self._prompt_text(state, question))
+        return self._encode(self._prompt_text(self._escape(state), self._escape(question)))
 
     def score_statements(self, requests: list[Any]) -> list[list[float]]:
         """Return [true, unknown, false] log-probabilities; unknown is never chosen."""
@@ -87,9 +87,13 @@ class DecisionPrompt:
             self.load()
             self._truncated_states = 0
             results: list[list[float] | None] = [None] * len(requests)
-            for state_text, indexes in self._grouped([r.state_text for r in requests]).items():
+            for state_text, indexes in self._grouped(
+                [self._escape(r.state_text) for r in requests]
+            ).items():
                 suffixes = [
-                    self._question_text(requests[index].statement, list(STATEMENT_OPTIONS))
+                    self._question_text(
+                        self._escape(requests[index].statement), list(STATEMENT_OPTIONS)
+                    )
                     for index in indexes
                 ]
                 rows = self._guard(lambda: self._run_group(state_text, suffixes))

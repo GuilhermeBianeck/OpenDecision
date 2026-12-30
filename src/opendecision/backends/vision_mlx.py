@@ -21,6 +21,7 @@ from typing import Any
 from opendecision.backends.catalog import MODEL_SPECS
 from opendecision.backends.decision_mlx import NO_UNKNOWN, STATEMENT_OPTIONS, DecisionMLXBackend
 from opendecision.backends.decoder import LETTERS
+from opendecision.backends.escaping import escape_control_tokens
 from opendecision.errors import BackendError
 from opendecision.images import decode_data_uri
 from opendecision.memory import MLX_CACHE_LIMIT_BYTES, check_memory
@@ -109,9 +110,13 @@ class VisionDecisionBackend(DecisionMLXBackend):
                     f"Run 'opendecision pull {self.name}' first."
                 ) from exc
 
+    def _escape(self, text: str) -> str:
+        tokenizer = self._tokenizer if self._tokenizer is not None else self._processor
+        return escape_control_tokens(tokenizer, text)
+
     def _score(self, state: str, question: str, images: list[str], count: int) -> list[float]:
         mx = self._mx
-        text = self._prompt_text(state, question, len(images))
+        text = self._prompt_text(self._escape(state), self._escape(question), len(images))
         if len(self._encode(text)) > self.max_length:
             raise BackendError(
                 f"Prompt exceeds max_length {self.max_length} before image tokens; "
@@ -149,8 +154,11 @@ class VisionDecisionBackend(DecisionMLXBackend):
             return self._guard(
                 lambda: [
                     self._score(
-                        r.state_text,
-                        self._question_text(r.question, self._candidates(r)),
+                        self._escape(r.state_text),
+                        self._question_text(
+                            self._escape(r.question),
+                            [self._escape(c) for c in self._candidates(r)],
+                        ),
                         r.images,
                         len(r.choices),
                     )
@@ -164,8 +172,8 @@ class VisionDecisionBackend(DecisionMLXBackend):
             rows = self._guard(
                 lambda: [
                     self._score(
-                        r.state_text,
-                        self._question_text(r.statement, list(STATEMENT_OPTIONS)),
+                        self._escape(r.state_text),
+                        self._question_text(self._escape(r.statement), list(STATEMENT_OPTIONS)),
                         r.images,
                         len(STATEMENT_OPTIONS),
                     )
@@ -191,9 +199,11 @@ class VisionDecisionBackend(DecisionMLXBackend):
         size = Image.open(io.BytesIO(decode_data_uri(image))).size
         with self._lock:
             self.load()
+            safe_state = self._escape(state)
+            safe_target = self._escape(target)
             prompt = (
                 "<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>"
-                f"record: {state}\nLocate {target}. Output its bounding box as JSON: "
+                f"record: {safe_state}\nLocate {safe_target}. Output its bounding box as JSON: "
                 '{"bbox_2d": [x1, y1, x2, y2]}.<|im_end|>\n'
                 "<|im_start|>assistant\n<think>\n\n</think>\n\n"
             )

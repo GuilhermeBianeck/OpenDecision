@@ -9,6 +9,7 @@ import warnings
 from typing import TYPE_CHECKING, Any, Callable
 
 from opendecision.backends.catalog import MODEL_SPECS
+from opendecision.backends.escaping import escape_control_tokens
 from opendecision.errors import BackendError
 from opendecision.memory import check_memory
 
@@ -229,7 +230,13 @@ class TransformersBackend:
         self.load()
         return len(self._tokenizer.encode(text, add_special_tokens=False))
 
+    def _escape(self, text: str) -> str:
+        return escape_control_tokens(self._tokenizer, text)
+
     def _serialize(self, state: str, question: str, choice: str) -> tuple[str, str | None]:
+        state = self._escape(state)
+        question = self._escape(question)
+        choice = self._escape(choice)
         if self.family == "nli":
             hypothesis = (
                 f"{question} {choice}"
@@ -271,12 +278,14 @@ class TransformersBackend:
 
     def _fit_statement(self, state: str, statement: str) -> tuple[str, str | None]:
         # A statement is the hypothesis itself; no template wraps it.
-        return self._fit(state, lambda s: (s, statement), what="Statement")
+        safe_statement = self._escape(statement)
+        return self._fit(state, lambda s: (self._escape(s), safe_statement), what="Statement")
 
     def _fit(
         self, state: str, build: Callable[[str], tuple[str, str | None]], *, what: str
     ) -> tuple[str, str | None]:
         """Truncate only state, reserving at least 32 state tokens where possible."""
+        state = self._escape(state)
         pair = build(state)
         if self._token_length(pair) <= self.max_length:
             return pair

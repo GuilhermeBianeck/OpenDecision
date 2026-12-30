@@ -16,6 +16,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
 from opendecision.backends.catalog import MODEL_SPECS
+from opendecision.backends.escaping import escape_control_tokens
 from opendecision.backends.transformers import (
     default_max_length,
     default_precision,
@@ -202,11 +203,15 @@ class DecoderBackend:
         return len(self._tokenizer.encode(text, add_special_tokens=False))
 
     # ------------------------------------------------------------------ prompts
+    def _escape(self, text: str) -> str:
+        return escape_control_tokens(self._tokenizer, text)
+
     def _prefix_text(self, state_text: str) -> str:
+        safe_state = self._escape(state_text)
         system = (
             "" if self.template == "short" else f"<|im_start|>system\n{SYSTEM_PROMPT}<|im_end|>\n"
         )
-        return f"{system}<|im_start|>user\nContext:\n{state_text}\n\n"
+        return f"{system}<|im_start|>user\nContext:\n{safe_state}\n\n"
 
     @staticmethod
     def _question_text(question: str, options: list[str]) -> str:
@@ -244,11 +249,12 @@ class DecoderBackend:
 
     def _fit_prefix(self, state_text: str, budget: int) -> list[int]:
         """Token ids of the prefix, truncating only the state to fit ``budget`` tokens."""
-        prefix_ids = self._encode(self._prefix_text(state_text))
+        safe_state = self._escape(state_text)
+        prefix_ids = self._encode(self._prefix_text(safe_state))
         if len(prefix_ids) <= budget:
             return prefix_ids
         overhead = len(self._encode(self._prefix_text("")))
-        state_ids = self._encode(state_text)
+        state_ids = self._encode(safe_state)
         minimum = min(MIN_STATE_TOKENS, len(state_ids))
         keep = budget - overhead
         if keep < minimum:
@@ -299,12 +305,18 @@ class DecoderBackend:
 
     def _fit_prompts(self, state: str, questions: list[str]) -> list[list[int]]:
         """Full prompt ids per question, trimming only the state to fit max_length."""
-        state_ids = self._encode(state)
+        safe_state = self._escape(state)
+        safe_questions = [self._escape(q) for q in questions]
+        state_ids = self._encode(safe_state)
         keep = len(state_ids)
         minimum = min(MIN_STATE_TOKENS, keep)
         while True:
-            text = state if keep == len(state_ids) else self._tokenizer.decode(state_ids[:keep])
-            rows = [self._prompt_ids(text, q) for q in questions]
+            text = (
+                safe_state
+                if keep == len(state_ids)
+                else self._escape(self._tokenizer.decode(state_ids[:keep]))
+            )
+            rows = [self._prompt_ids(text, q) for q in safe_questions]
             overflow = max(map(len, rows)) - self.max_length
             if overflow <= 0:
                 if keep < len(state_ids):
@@ -348,11 +360,14 @@ class DecoderBackend:
                         f"got {len(request.choices)}."
                     )
             results: list[list[float] | None] = [None] * len(requests)
-            for state_text, indexes in self._grouped([r.state_text for r in requests]).items():
+            for state_text, indexes in self._grouped(
+                [self._escape(r.state_text) for r in requests]
+            ).items():
                 suffixes: list[str] = []
                 shifts: list[list[int]] = []
                 for index in indexes:
-                    texts = self._candidates(requests[index])
+                    texts = [self._escape(text) for text in self._candidates(requests[index])]
+                    question = self._escape(requests[index].question)
                     count = len(texts)
                     # Distinct, evenly spread rotations: a repeated rotation would
                     # weight one option order twice (K=3 over two options).
@@ -365,7 +380,7 @@ class DecoderBackend:
                     shifts.append(rotation)
                     for shift in rotation:
                         rotated = texts[shift:] + texts[:shift]
-                        suffixes.append(self._question_text(requests[index].question, rotated))
+                        suffixes.append(self._question_text(question, rotated))
                 rows = self._guard(lambda: self._run_group(state_text, suffixes))
                 cursor = 0
                 for index, rotation in zip(indexes, shifts):
@@ -394,10 +409,14 @@ class DecoderBackend:
             self.load()
             self._truncated_states = 0
             results: list[list[float] | None] = [None] * len(requests)
-            for state_text, indexes in self._grouped([r.state_text for r in requests]).items():
+            for state_text, indexes in self._grouped(
+                [self._escape(r.state_text) for r in requests]
+            ).items():
                 suffixes = [
                     self._question_text(
-                        STATEMENT_QUESTION.format(statement=requests[index].statement),
+                        STATEMENT_QUESTION.format(
+                            statement=self._escape(requests[index].statement)
+                        ),
                         list(STATEMENT_OPTIONS),
                     )
                     for index in indexes

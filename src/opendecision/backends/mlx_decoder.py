@@ -119,10 +119,12 @@ class MLXDecoderBackend(DecoderBackend):
         return "\n".join(lines) + "\nAnswer with the letter of the best option."
 
     def _prompt_ids(self, state: str, question: str) -> list[int]:
+        safe_state = self._escape(state)
+        safe_question = self._escape(question)
         messages = []
         if self.template != "short":
             messages.append({"role": "system", "content": SYSTEM_PROMPT})
-        messages.append({"role": "user", "content": f"Context:\n{state}\n\n{question}"})
+        messages.append({"role": "user", "content": f"Context:\n{safe_state}\n\n{safe_question}"})
         return list(
             self._tokenizer.apply_chat_template(
                 messages, tokenize=True, add_generation_prompt=True, enable_thinking=False
