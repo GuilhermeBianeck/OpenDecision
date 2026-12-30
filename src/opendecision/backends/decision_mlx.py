@@ -55,9 +55,11 @@ from opendecision.backends.decoder import (
     DECISION_SYSTEM_V2 as SYSTEM_V2,
 )
 from opendecision.backends.decoder import (
+    DEFAULT_ORDER_CUTOFF,
     DEFAULT_REREAD_MAX_TOKENS,
     HEADER_READ_AGAIN,
     WIDE_LABELS,
+    OrderAveraging,
     decision_candidate_texts,
     decision_request_state_text,
     decision_statement_options,
@@ -251,6 +253,8 @@ class DecisionMLXBackend(DecisionPrompt, MLXDecoderBackend):
         *,
         max_length: int | None = None,
         prompt_format: str = "record-question-options-v1",
+        permutations: OrderAveraging = 1,
+        order_cutoff: float | None = DEFAULT_ORDER_CUTOFF,
         two_way: bool = False,
         reread_below: float | None = None,
         reread_max_tokens: int | None = DEFAULT_REREAD_MAX_TOKENS,
@@ -263,6 +267,8 @@ class DecisionMLXBackend(DecisionPrompt, MLXDecoderBackend):
         self.prompt_format = prompt_format
         super().__init__(
             max_length=DEFAULT_MAX_LENGTH if max_length is None else max_length,
+            permutations=permutations,
+            order_cutoff=order_cutoff,
             two_way=two_way,
             prompt_format=prompt_format,
             reread_below=reread_below,

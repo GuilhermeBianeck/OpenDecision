@@ -28,6 +28,23 @@ def _print(value: Any) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False, default=_json_default))
 
 
+def _parse_order_averaging(raw: str) -> int | str:
+    normalized = raw.strip().lower()
+    if normalized == "auto":
+        return "auto"
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid --order-averaging value {raw!r}: expected a positive integer or 'auto'"
+        ) from exc
+    if value < 1:
+        raise argparse.ArgumentTypeError(
+            f"invalid --order-averaging value {raw!r}: must be >= 1 or 'auto'"
+        )
+    return value
+
+
 def _model_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--model",
@@ -60,10 +77,23 @@ def _model_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--order-averaging",
-        type=int,
+        type=_parse_order_averaging,
         default=1,
-        metavar="K",
-        help="Decoder backends: average scores over K rotated option orders (default 1)",
+        metavar="K|auto",
+        help=(
+            "Decoder backends: average scores over K balanced option orders, or 'auto' for "
+            "margin-gated 2-pass reversal when Pass-1 confidence < --order-cutoff (default 1)"
+        ),
+    )
+    parser.add_argument(
+        "--order-cutoff",
+        type=float,
+        default=None,
+        metavar="M",
+        help=(
+            "Top-two probability margin cutoff M in (0, 1] below which --order-averaging auto "
+            "evaluates a reversed-option second pass (default: 0.35)"
+        ),
     )
     parser.add_argument(
         "--reread-below",
@@ -310,6 +340,8 @@ def _load_model(args: argparse.Namespace, *, name: str | None = None):
     extra: dict[str, Any] = (
         {"permutations": args.order_averaging} if args.order_averaging != 1 else {}
     )
+    if getattr(args, "order_cutoff", None) is not None:
+        extra["order_cutoff"] = args.order_cutoff
     if getattr(args, "reread_below", None) is not None:
         extra["reread_below"] = args.reread_below
     if getattr(args, "reread_max_tokens", None) is not None:
@@ -1015,6 +1047,8 @@ def run(args: argparse.Namespace) -> Any:
             )
         profile = _profile(args.calibration)
         serve_extra: dict[str, Any] = {}
+        if getattr(args, "order_cutoff", None) is not None:
+            serve_extra["order_cutoff"] = args.order_cutoff
         if getattr(args, "reread_below", None) is not None:
             serve_extra["reread_below"] = args.reread_below
         if getattr(args, "reread_max_tokens", None) is not None:

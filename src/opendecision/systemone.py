@@ -221,9 +221,9 @@ AnswerSpec = Annotated[
 
 class Usage(PublicModel):
     """Tokens read and written. Decisions are read off one forward pass (plus
-    any conditional prefill re-read tracked in ``processed_input_tokens``), so
-    ``output_tokens`` is zero except for the experimental ``box`` question,
-    whose answer is generated."""
+    any conditional prefill re-read or multi-order pass tracked in
+    ``processed_input_tokens``), so ``output_tokens`` is zero except for the
+    experimental ``box`` question, whose answer is generated."""
 
     input_tokens: int = Field(ge=0)
     processed_input_tokens: int | None = Field(default=None, ge=0)
@@ -363,13 +363,14 @@ def answer(engine: DecisionModel, request: SystemOneRequest) -> SystemOneRespons
         generated += located.output_tokens
         results[key] = BoxAnswer(box=located.box, pixels=located.pixels)
     base_usage = _usage(engine, request.state, questions)
-    extra_reread_tokens = 0
+    extra_input_tokens = 0
     for key in questions:
         ans_obj = results[key]
         decision = getattr(ans_obj, "decision", ans_obj)
         meta = getattr(decision, "metadata", None)
         if isinstance(meta, dict):
-            extra_reread_tokens += int(meta.get("reread_input_tokens", 0))
+            extra_input_tokens += int(meta.get("reread_input_tokens", 0))
+            extra_input_tokens += int(meta.get("order_averaging_input_tokens", 0))
     return SystemOneResponse(
         model=engine.backend.model_id,
         answers={
@@ -378,7 +379,7 @@ def answer(engine: DecisionModel, request: SystemOneRequest) -> SystemOneRespons
         },
         usage=base_usage.model_copy(
             update={
-                "processed_input_tokens": base_usage.input_tokens + extra_reread_tokens,
+                "processed_input_tokens": base_usage.input_tokens + extra_input_tokens,
                 "output_tokens": generated,
             }
         ),

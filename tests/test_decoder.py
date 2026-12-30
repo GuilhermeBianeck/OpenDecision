@@ -101,13 +101,20 @@ def test_permutations_average_over_rotated_option_orders():
         [DecisionRequest(state="s", question="Q?", choices=["a", "best", "c"])]
     )
     assert len(backend.suffixes) == 3
-    positions = [
-        suffix.split(" \n ").index(next(line for line in suffix.split(" \n ") if "best" in line))
-        for suffix in backend.suffixes
-    ]
-    assert len(set(positions)) == 3, "the winning option visited every position"
+    assert len(set(backend.suffixes)) == 3
     assert row.index(max(row)) == 1
     assert row[1] == pytest.approx(-0.1) and row[0] == pytest.approx(-5.0)
+
+    latin_backend = fake_backend(permutations=4)
+    [latin_row] = latin_backend.score_batch(
+        [DecisionRequest(state="s", question="Q?", choices=["a", "best", "c", "d"])]
+    )
+    positions = [
+        suffix.split(" \n ").index(next(line for line in suffix.split(" \n ") if "best" in line))
+        for suffix in latin_backend.suffixes
+    ]
+    assert len(set(positions)) == 4, "the winning option visited every position"
+    assert latin_row.index(max(latin_row)) == 1
 
 
 def test_statements_map_to_supported_not_addressed_contradicted():

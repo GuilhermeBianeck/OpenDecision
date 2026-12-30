@@ -1410,9 +1410,10 @@ def bundled_profile(
     """
     name = getattr(backend, "name", "")
     precision = getattr(backend, "precision", None)
-    # Shipped profiles are fitted on single-order scores; averaging over option
-    # orders flattens the distribution, so the fitted temperatures no longer apply.
-    if not name or precision is None or getattr(backend, "permutations", 1) != 1:
+    # Shipped profiles are fitted on single-order scores; fixed multi-order
+    # averaging flattens every distribution, whereas margin-gated "auto" keeps
+    # single-order scores on confident fast-path decisions and statements.
+    if not name or precision is None or getattr(backend, "permutations", 1) not in (1, "auto"):
         return None
     expected = {
         "backend": name,

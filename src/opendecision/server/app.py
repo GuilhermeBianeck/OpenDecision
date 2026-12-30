@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager, contextmanager
 from threading import BoundedSemaphore
-from typing import Annotated, Any, Iterator
+from typing import Annotated, Any, Iterator, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
@@ -118,7 +118,8 @@ def create_app(
     template: str = "default",
     truncation: TruncationMode = "head_tail",
     precision: str | None = None,
-    order_averaging: int = 1,
+    order_averaging: int | Literal["auto"] = 1,
+    order_cutoff: float | None = _UNSET,
     reread_below: float | None = _UNSET,
     reread_max_tokens: int | None = _UNSET,
 ) -> FastAPI:
@@ -128,12 +129,17 @@ def create_app(
     The service has no authentication and is intended for loopback binding.
     Saturated inference slots fail with 429 instead of growing an unbounded queue.
     """
-    from opendecision.backends.decoder import validate_reread_options
+    from opendecision.backends.decoder import validate_order_options, validate_reread_options
 
     if max_concurrency < 1:
         raise ValueError("max_concurrency must be positive")
     if truncation not in TRUNCATION_MODES:
         raise ValueError(f"truncation must be one of {TRUNCATION_MODES}, got {truncation!r}")
+    if order_averaging != 1 or order_cutoff is not _UNSET:
+        validate_order_options(
+            order_averaging,
+            None if order_cutoff is _UNSET else order_cutoff,
+        )
     if reread_below is not _UNSET or reread_max_tokens is not _UNSET:
         validate_reread_options(
             None if reread_below is _UNSET else reread_below,
@@ -149,6 +155,8 @@ def create_app(
             extra_kwargs: dict[str, Any] = {}
             if order_averaging != 1:
                 extra_kwargs["permutations"] = order_averaging
+            if order_cutoff is not _UNSET:
+                extra_kwargs["order_cutoff"] = order_cutoff
             if reread_below is not _UNSET:
                 extra_kwargs["reread_below"] = reread_below
             if reread_max_tokens is not _UNSET:

@@ -6,7 +6,7 @@ import math
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from .calibration import CalibrationProfile, bundled_profile
 from .confidence import margin, softmax
@@ -51,13 +51,18 @@ def _pass_metadata(
     was_truncated: bool,
     passes: int = 1,
     reread_tokens: int = 0,
+    orders_evaluated: int = 1,
+    order_tokens: int = 0,
 ) -> dict[str, object]:
     meta: dict[str, object] = {
         "truncated": was_truncated,
         "passes_per_decision": passes,
+        "orders_evaluated": orders_evaluated,
     }
     if reread_tokens > 0:
         meta["reread_input_tokens"] = reread_tokens
+    if order_tokens > 0:
+        meta["order_averaging_input_tokens"] = order_tokens
     return meta
 
 
@@ -81,6 +86,8 @@ class DecisionModel:
         max_length: int | None = None,
         template: str = "default",
         truncation: TruncationMode = "head_tail",
+        permutations: int | Literal["auto"] = _UNSET,
+        order_cutoff: float | None = _UNSET,
         reread_below: float | None = _UNSET,
         reread_max_tokens: int | None = _UNSET,
         **backend_options: object,
@@ -90,12 +97,21 @@ class DecisionModel:
         Pass ``task`` instead of ``name`` to select the backend measured best for a
         question shape; see :mod:`opendecision.routing` for the table and its evidence.
         """
-        from .backends.decoder import validate_reread_options
+        from .backends.decoder import validate_order_options, validate_reread_options
         from .registry import create_backend
         from .routing import recommend
 
         if truncation not in TRUNCATION_MODES:
             raise ValueError(f"truncation must be one of {TRUNCATION_MODES}, got {truncation!r}")
+        if permutations is not _UNSET or order_cutoff is not _UNSET:
+            validate_order_options(
+                1 if permutations is _UNSET else permutations,
+                None if order_cutoff is _UNSET else order_cutoff,
+            )
+            if permutations is not _UNSET:
+                backend_options = {**backend_options, "permutations": permutations}
+            if order_cutoff is not _UNSET:
+                backend_options = {**backend_options, "order_cutoff": order_cutoff}
         if reread_below is not _UNSET or reread_max_tokens is not _UNSET:
             validate_reread_options(
                 None if reread_below is _UNSET else reread_below,
@@ -262,7 +278,9 @@ class DecisionModel:
                 raise BackendError("Backend returned the wrong number of score rows")
             truncated_flags = self._truncated_flags("_last_truncated", len(validated))
             passes_flags = self._int_flags("_last_passes", len(validated), default=1)
+            orders_flags = self._int_flags("_last_orders", len(validated), default=1)
             reread_tokens = self._int_flags("_last_reread_tokens", len(validated), default=0)
+            order_tokens = self._int_flags("_last_order_tokens", len(validated), default=0)
             elapsed_ms = (time.perf_counter() - started) * 1000
             return [
                 self._result(
@@ -271,10 +289,22 @@ class DecisionModel:
                     elapsed_ms,
                     inference_ms,
                     len(validated),
-                    extra_metadata=_pass_metadata(was_truncated, passes, extra_tok),
+                    extra_metadata=_pass_metadata(
+                        was_truncated,
+                        passes,
+                        extra_tok,
+                        orders_evaluated=orders,
+                        order_tokens=ord_tok,
+                    ),
                 )
-                for request, row, was_truncated, passes, extra_tok in zip(
-                    validated, rows, truncated_flags, passes_flags, reread_tokens
+                for request, row, was_truncated, passes, orders, extra_tok, ord_tok in zip(
+                    validated,
+                    rows,
+                    truncated_flags,
+                    passes_flags,
+                    orders_flags,
+                    reread_tokens,
+                    order_tokens,
                 )
             ]
 
@@ -335,6 +365,7 @@ class DecisionModel:
             "batch_inference_ms": inference_ms,
             "latency_scope": "batch_wall_including_lock",
             "passes_per_decision": 1,
+            "orders_evaluated": 1,
             "elimination_rounds": 1,
             "distribution_scope": "all",
             "calibration": self.calibration.model_dump() if self.calibration else None,
@@ -576,8 +607,12 @@ class DecisionModel:
                     raise BackendError("Backend returned the wrong number of score rows")
                 truncated_flags = self._truncated_flags("_last_truncated", len(choice_requests))
                 passes_flags = self._int_flags("_last_passes", len(choice_requests), default=1)
+                orders_flags = self._int_flags("_last_orders", len(choice_requests), default=1)
                 reread_tokens = self._int_flags(
                     "_last_reread_tokens", len(choice_requests), default=0
+                )
+                order_tokens = self._int_flags(
+                    "_last_order_tokens", len(choice_requests), default=0
                 )
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 decisions = [
@@ -598,10 +633,22 @@ class DecisionModel:
                         elapsed_ms,
                         inference_ms,
                         len(choice_requests),
-                        extra_metadata=_pass_metadata(was_truncated, passes, extra_tok),
+                        extra_metadata=_pass_metadata(
+                            was_truncated,
+                            passes,
+                            extra_tok,
+                            orders_evaluated=orders,
+                            order_tokens=ord_tok,
+                        ),
                     )
-                    for req, row, was_truncated, passes, extra_tok in zip(
-                        choice_requests, rows, truncated_flags, passes_flags, reread_tokens
+                    for req, row, was_truncated, passes, orders, extra_tok, ord_tok in zip(
+                        choice_requests,
+                        rows,
+                        truncated_flags,
+                        passes_flags,
+                        orders_flags,
+                        reread_tokens,
+                        order_tokens,
                     )
                 ]
             return [self._boolean_result(result) for result in decisions]
@@ -1027,7 +1074,9 @@ class DecisionModel:
                     raise BackendError("Backend returned the wrong number of score rows")
                 truncated_flags = self._truncated_flags("_last_truncated", len(combined))
                 passes_flags = self._int_flags("_last_passes", len(combined), default=1)
+                orders_flags = self._int_flags("_last_orders", len(combined), default=1)
                 reread_tokens = self._int_flags("_last_reread_tokens", len(combined), default=0)
+                order_tokens = self._int_flags("_last_order_tokens", len(combined), default=0)
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 d_rows = rows[: len(decision_batch)]
                 s_rows = rows[len(decision_batch) :]
@@ -1035,10 +1084,28 @@ class DecisionModel:
                 s_trunc = truncated_flags[len(decision_batch) :]
                 d_passes = passes_flags[: len(decision_batch)]
                 s_passes = passes_flags[len(decision_batch) :]
+                d_orders = orders_flags[: len(decision_batch)]
+                s_orders = orders_flags[len(decision_batch) :]
                 d_reread_tok = reread_tokens[: len(decision_batch)]
                 s_reread_tok = reread_tokens[len(decision_batch) :]
-                for (key, decision_req), row, was_truncated, passes, extra_tok in zip(
-                    decisions, d_rows, d_trunc, d_passes, d_reread_tok
+                d_order_tok = order_tokens[: len(decision_batch)]
+                s_order_tok = order_tokens[len(decision_batch) :]
+                for (
+                    (key, decision_req),
+                    row,
+                    was_truncated,
+                    passes,
+                    orders,
+                    extra_tok,
+                    ord_tok,
+                ) in zip(
+                    decisions,
+                    d_rows,
+                    d_trunc,
+                    d_passes,
+                    d_orders,
+                    d_reread_tok,
+                    d_order_tok,
                 ):
                     if key in scores:
                         answers[key] = self._score_result(
@@ -1059,10 +1126,32 @@ class DecisionModel:
                             elapsed_ms,
                             inference_ms,
                             total_count,
-                            extra_metadata=_pass_metadata(was_truncated, passes, extra_tok),
+                            extra_metadata=_pass_metadata(
+                                was_truncated,
+                                passes,
+                                extra_tok,
+                                orders_evaluated=orders,
+                                order_tokens=ord_tok,
+                            ),
                         )
-                for (key, _), choice_req, row, was_truncated, passes, extra_tok in zip(
-                    statements, choice_statements, s_rows, s_trunc, s_passes, s_reread_tok
+                for (
+                    (key, _),
+                    choice_req,
+                    row,
+                    was_truncated,
+                    passes,
+                    orders,
+                    extra_tok,
+                    ord_tok,
+                ) in zip(
+                    statements,
+                    choice_statements,
+                    s_rows,
+                    s_trunc,
+                    s_passes,
+                    s_orders,
+                    s_reread_tok,
+                    s_order_tok,
                 ):
                     dec = self._build_decision(
                         choice_req,
@@ -1081,7 +1170,13 @@ class DecisionModel:
                         elapsed_ms,
                         inference_ms,
                         total_count,
-                        extra_metadata=_pass_metadata(was_truncated, passes, extra_tok),
+                        extra_metadata=_pass_metadata(
+                            was_truncated,
+                            passes,
+                            extra_tok,
+                            orders_evaluated=orders,
+                            order_tokens=ord_tok,
+                        ),
                     )
                     answers[key] = self._boolean_result(dec)
             return {key: answers[key] for key in request.questions}
@@ -1094,12 +1189,14 @@ class DecisionModel:
                 d_trunc = self._truncated_flags("_last_truncated", len(decision_batch))
                 s_trunc = self._truncated_flags("_last_statement_truncated", len(statement_batch))
                 d_passes = self._int_flags("_last_passes", len(decision_batch), default=1)
+                d_orders = self._int_flags("_last_orders", len(decision_batch), default=1)
                 s_passes = self._int_flags(
                     "_last_statement_passes", len(statement_batch), default=1
                 )
                 d_reread_tok = self._int_flags(
                     "_last_reread_tokens", len(decision_batch), default=0
                 )
+                d_order_tok = self._int_flags("_last_order_tokens", len(decision_batch), default=0)
                 s_reread_tok = self._int_flags(
                     "_last_statement_reread_tokens", len(statement_batch), default=0
                 )
@@ -1108,11 +1205,22 @@ class DecisionModel:
                     d_rows = self.backend.score_batch(decision_batch)
                     d_trunc = self._truncated_flags("_last_truncated", len(decision_batch))
                     d_passes = self._int_flags("_last_passes", len(decision_batch), default=1)
+                    d_orders = self._int_flags("_last_orders", len(decision_batch), default=1)
                     d_reread_tok = self._int_flags(
                         "_last_reread_tokens", len(decision_batch), default=0
                     )
+                    d_order_tok = self._int_flags(
+                        "_last_order_tokens", len(decision_batch), default=0
+                    )
                 else:
-                    d_rows, d_trunc, d_passes, d_reread_tok = [], [], [], []
+                    d_rows, d_trunc, d_passes, d_orders, d_reread_tok, d_order_tok = (
+                        [],
+                        [],
+                        [],
+                        [],
+                        [],
+                        [],
+                    )
                 if statement_batch:
                     s_rows = self.backend.score_statements(statement_batch)
                     s_trunc = self._truncated_flags(
@@ -1132,9 +1240,15 @@ class DecisionModel:
             if len(s_rows) != len(statement_batch):
                 raise BackendError("Backend returned the wrong number of statement rows")
             elapsed_ms = (time.perf_counter() - started) * 1000
-            for (key, decision_req), row, was_truncated, passes, extra_tok in zip(
-                decisions, d_rows, d_trunc, d_passes, d_reread_tok
-            ):
+            for (
+                (key, decision_req),
+                row,
+                was_truncated,
+                passes,
+                orders,
+                extra_tok,
+                ord_tok,
+            ) in zip(decisions, d_rows, d_trunc, d_passes, d_orders, d_reread_tok, d_order_tok):
                 if key in scores:
                     answers[key] = self._score_result(
                         scores[key],
@@ -1154,7 +1268,13 @@ class DecisionModel:
                         elapsed_ms,
                         inference_ms,
                         total_count,
-                        extra_metadata=_pass_metadata(was_truncated, passes, extra_tok),
+                        extra_metadata=_pass_metadata(
+                            was_truncated,
+                            passes,
+                            extra_tok,
+                            orders_evaluated=orders,
+                            order_tokens=ord_tok,
+                        ),
                     )
             for (key, stmt_req), row, was_truncated, passes, extra_tok in zip(
                 statements, s_rows, s_trunc, s_passes, s_reread_tok

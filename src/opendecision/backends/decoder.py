@@ -12,6 +12,7 @@ import contextlib
 import copy
 import gc
 import inspect
+import itertools
 import json
 import math
 import threading
@@ -20,7 +21,7 @@ import warnings
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from opendecision.backends.catalog import MODEL_SPECS
 from opendecision.backends.escaping import escape_control_tokens
@@ -396,6 +397,130 @@ TWO_WAY_PROBE_EPSILON = 1e-6
 HEADER_READ_AGAIN = "\n\nRead the same input again before answering:\n"
 DEFAULT_REREAD_MAX_TOKENS = 2000
 REREAD_PROB_FLOOR = 1e-12
+DEFAULT_ORDER_CUTOFF = 0.35
+OrderAveraging = int | Literal["auto"]
+
+
+def validate_order_options(
+    permutations: OrderAveraging | str = 1,
+    order_cutoff: float | None = None,
+    *,
+    max_options: int = MAX_OPTIONS,
+) -> tuple[OrderAveraging, float]:
+    """Validate and normalize ``(permutations, order_cutoff)``."""
+    resolved_perms: OrderAveraging
+    if permutations == "auto":
+        resolved_perms = "auto"
+    elif (
+        isinstance(permutations, bool)
+        or not isinstance(permutations, int)
+        or not 1 <= permutations <= max_options
+    ):
+        raise BackendError(
+            f"permutations must be 'auto' or an integer between 1 and {max_options}."
+        )
+    else:
+        resolved_perms = int(permutations)
+
+    if order_cutoff is None:
+        resolved_cutoff = DEFAULT_ORDER_CUTOFF
+    elif (
+        isinstance(order_cutoff, bool)
+        or not isinstance(order_cutoff, (int, float))
+        or not math.isfinite(order_cutoff)
+        or not 0.0 < float(order_cutoff) <= 1.0
+    ):
+        raise ValueError("order_cutoff must be a finite probability in (0.0, 1.0].")
+    else:
+        resolved_cutoff = float(order_cutoff)
+
+    return resolved_perms, resolved_cutoff
+
+
+def _spread_indices(count: int) -> list[int]:
+    """Order ``0..count-1`` starting at ``0`` and bisecting intervals evenly."""
+    if count <= 0:
+        return []
+    ordered = [0]
+    queue: list[tuple[int, int]] = [(0, count)]
+    head = 0
+    while head < len(queue):
+        low, high = queue[head]
+        head += 1
+        if high - low <= 1:
+            continue
+        mid = (low + high) // 2
+        if mid not in (low, high):
+            ordered.append(mid)
+            queue.append((low, mid))
+            queue.append((mid, high))
+    return ordered
+
+
+def balanced_option_orders(count: int, permutations: int) -> list[tuple[int, ...]]:
+    """Generate up to ``permutations`` unique balanced option orders for ``count`` choices.
+
+    Always places identity ``(0, ..., count - 1)`` first and exact reversal
+    ``(count - 1, ..., 0)`` second (maximally cancelling monotonic front/back
+    position bias in two passes), followed by antipodally paired Latin-square
+    and coprime-stride cyclic shifts deduplicated cleanly.
+    """
+    identity = tuple(range(count))
+    if count <= 1 or permutations <= 1:
+        return [identity]
+
+    orders: list[tuple[int, ...]] = []
+    seen: set[tuple[int, ...]] = set()
+
+    def _emit(candidate: tuple[int, ...]) -> bool:
+        if candidate not in seen:
+            seen.add(candidate)
+            orders.append(candidate)
+            if len(orders) >= permutations:
+                return True
+        rev = candidate[::-1]
+        if rev not in seen:
+            seen.add(rev)
+            orders.append(rev)
+            if len(orders) >= permutations:
+                return True
+        return False
+
+    if _emit(identity):
+        return orders
+
+    # Stride-1 cyclic shifts paired with reversals. For even count, even offsets
+    # paired with their reversals visit every column 0..count-1 once in the first
+    # count orders (an exact antipodally paired Latin square).
+    if count % 2 == 0:
+        half = count // 2
+        offsets = [
+            *(2 * idx for idx in _spread_indices(half)),
+            *(2 * idx + 1 for idx in _spread_indices(half)),
+        ]
+    else:
+        offsets = _spread_indices(count)
+
+    for offset in offsets:
+        if offset == 0:
+            continue
+        if _emit(tuple((idx + offset) % count for idx in range(count))):
+            return orders
+
+    # Remaining coprime strides (1 < stride < count - 1) paired with reversals.
+    spread_offsets = _spread_indices(count)
+    for stride in range(2, count - 1):
+        if math.gcd(stride, count) != 1:
+            continue
+        for offset in spread_offsets:
+            if _emit(tuple((idx * stride + offset) % count for idx in range(count))):
+                return orders
+
+    # Deterministic fallback when permutations exceeds dihedral/affine group size (e.g. K=4, P=12).
+    for candidate in itertools.permutations(range(count)):
+        if _emit(candidate):
+            return orders
+    return orders
 
 
 def validate_reread_options(
@@ -444,6 +569,15 @@ def _softmax_probs(log_scores: Sequence[float]) -> list[float]:
         uniform = 1.0 / len(log_scores)
         return [uniform] * len(log_scores)
     return [value / total for value in exps]
+
+
+def _top2_margin(log_scores: Sequence[float]) -> float:
+    """Top-one minus top-two normalized probability over active option log-scores."""
+    if len(log_scores) < 2:
+        return 1.0
+    probs = _softmax_probs(log_scores)
+    first, second = sorted(probs, reverse=True)[:2]
+    return first - second
 
 
 def _average_reread_logprobs(
@@ -799,7 +933,8 @@ class DecoderBackend:
         max_length: int | None = None,
         template: str = "default",
         precision: str | None = None,
-        permutations: int = 1,
+        permutations: OrderAveraging = 1,
+        order_cutoff: float | None = DEFAULT_ORDER_CUTOFF,
         model_path: str | None = None,
         labels: Sequence[str] | None = None,
         label_prefix: str | None = None,
@@ -833,8 +968,11 @@ class DecoderBackend:
         resolved_labels = tuple(WIDE_LABELS if labels is None else labels)
         if not resolved_labels or len(set(resolved_labels)) != len(resolved_labels):
             raise BackendError("Option labels must be non-empty and unique.")
-        if not 1 <= permutations <= len(resolved_labels):
-            raise BackendError(f"permutations must be between 1 and {len(resolved_labels)}.")
+        resolved_perms, resolved_cutoff = validate_order_options(
+            permutations,
+            order_cutoff,
+            max_options=len(resolved_labels),
+        )
         if model_path is not None:
             raise BackendError(
                 "Custom model_path is unsupported; the checkpoint identity is pinned."
@@ -852,7 +990,8 @@ class DecoderBackend:
         self.batch_size = batch_size
         self.max_length = max_length
         self.template = template
-        self.permutations = permutations
+        self.permutations: OrderAveraging = resolved_perms
+        self.order_cutoff: float = resolved_cutoff
         self.two_way = two_way
         self.prompt_format = prompt_format
         self._model_file_size_bytes = MODEL_SPECS.get(name, {}).get("weights_bytes", 0)
@@ -864,11 +1003,16 @@ class DecoderBackend:
         self._readout: LabelReadout | None = None
         self._active_counts: list[int] | None = None
         self._active_reread_eligible: list[bool] | None = None
+        self._active_auto_reversals: list[str | None] | None = None
         self._active_truncation: TruncationMode | None = None
         self._group_truncated: bool = False
         self._group_passes: list[int] = []
+        self._group_orders: list[int] = []
         self._group_reread_tokens: list[int] = []
+        self._group_order_tokens: list[int] = []
         self._group_prompt_tokens: list[int] = []
+        self._group_shared_tokens: int = 0
+        self._group_auto_handled: bool = False
         self._fitted_prefix_text: str = ""
         self._fitted_state: str = ""
         self._fitted_questions: list[str] = []
@@ -877,7 +1021,9 @@ class DecoderBackend:
         self._truncated_states = 0
         self._last_truncated: list[bool] = []
         self._last_passes: list[int] = []
+        self._last_orders: list[int] = []
         self._last_reread_tokens: list[int] = []
+        self._last_order_tokens: list[int] = []
         self._last_statement_truncated: list[bool] = []
         self._last_statement_passes: list[int] = []
         self._last_statement_reread_tokens: list[int] = []
@@ -894,6 +1040,7 @@ class DecoderBackend:
             "template": self.template,
             "max_length": self.max_length,
             "permutations": self.permutations,
+            "order_cutoff": self.order_cutoff,
             "two_way": self.two_way,
             "two_way_max_tokens": TWO_WAY_MAX_TOKENS,
             "two_way_probe_ms": self.two_way_probe_ms,
@@ -1238,8 +1385,17 @@ class DecoderBackend:
     def _run_group(self, state_text: str, suffixes: list[str]) -> list[list[float]]:
         """Letter log-probabilities for every suffix over a state."""
         mode = self._active_truncation or self.truncation
+        auto_reversals = self._active_auto_reversals
         suffix_ids = [self._encode(text) for text in suffixes]
-        longest = max(len(ids) for ids in suffix_ids)
+        rev_suffix_ids: list[list[int] | None] = (
+            [self._encode(rev) if rev is not None else None for rev in auto_reversals]
+            if auto_reversals is not None
+            else [None] * len(suffix_ids)
+        )
+        longest = max(
+            max(len(ids), len(rev_ids) if rev_ids is not None else 0)
+            for ids, rev_ids in zip(suffix_ids, rev_suffix_ids)
+        )
         if mode == "error":
             if longest >= self.max_length:
                 raise InputTooLongError(
@@ -1257,13 +1413,17 @@ class DecoderBackend:
         counts = self._active_counts
         eligible = self._active_reread_eligible
         self._group_passes = [1] * len(suffix_ids)
+        self._group_orders = [1] * len(suffix_ids)
         self._group_reread_tokens = [0] * len(suffix_ids)
+        self._group_order_tokens = [0] * len(suffix_ids)
         self._group_prompt_tokens = [len(prefix_ids) + len(ids) for ids in suffix_ids]
+        self._group_auto_handled = True
         use_two_way = self.two_way and not self._share_prefix
         needs_one_way = any(
             not (use_two_way and len(prefix_ids) + len(ids) <= TWO_WAY_MAX_TOKENS)
             for ids in suffix_ids
         )
+        self._group_shared_tokens = len(prefix_ids) if needs_one_way else 0
         cache = self._prefix_cache(prefix_ids) if needs_one_way else None
         custom_one_way = "_letter_logprobs" in self.__dict__
         rows: list[list[float]] = []
@@ -1277,9 +1437,35 @@ class DecoderBackend:
             else:
                 rows.append(self._letter_logprobs(cache, len(prefix_ids), ids, count))
 
+        if auto_reversals is not None:
+            for idx, rev_ids in enumerate(rev_suffix_ids):
+                if rev_ids is None:
+                    continue
+                if _top2_margin(rows[idx]) >= self.order_cutoff:
+                    continue
+                count = counts[idx] if counts is not None else None
+                if use_two_way and len(prefix_ids) + len(rev_ids) <= TWO_WAY_MAX_TOKENS:
+                    scores_2 = self._two_way_letter_logprobs(prefix_ids + rev_ids, count)
+                    extra_tokens = len(prefix_ids) + len(rev_ids)
+                else:
+                    if cache is None:
+                        cache = self._prefix_cache(prefix_ids)
+                    if custom_one_way:
+                        raw_2 = self._letter_logprobs(cache, len(prefix_ids), rev_ids)
+                        scores_2 = raw_2[:count] if count is not None else raw_2
+                    else:
+                        scores_2 = self._letter_logprobs(cache, len(prefix_ids), rev_ids, count)
+                    extra_tokens = len(rev_ids)
+                rows[idx] = [0.5 * (a + b) for a, b in zip(rows[idx], scores_2[::-1])]
+                self._group_orders[idx] = 2
+                self._group_passes[idx] += 1
+                self._group_order_tokens[idx] = extra_tokens
+
         if self.reread_below is not None:
             for idx, row_first in enumerate(rows):
                 if eligible is not None and not eligible[idx]:
+                    continue
+                if self._group_orders[idx] > 1:
                     continue
                 if max(_softmax_probs(row_first)) >= self.reread_below:
                     continue
@@ -1373,8 +1559,20 @@ class DecoderBackend:
         )
         safe_state = self._escape(state)
         safe_questions = [self._escape(q) for q in questions]
+        auto_reversals = self._active_auto_reversals
+        safe_reversals = (
+            [self._escape(rev) if rev is not None else None for rev in auto_reversals]
+            if auto_reversals is not None
+            else None
+        )
         rows = [self._prompt_ids(safe_state, q) for q in safe_questions]
         untruncated_max = max(map(len, rows))
+        if safe_reversals is not None and untruncated_max > self.max_length - 16:
+            rev_max = max(
+                (len(self._prompt_ids(safe_state, r)) for r in safe_reversals if r is not None),
+                default=0,
+            )
+            untruncated_max = max(untruncated_max, rev_max)
         if untruncated_max <= self.max_length:
             self._group_truncated = False
             self._fitted_state = safe_state
@@ -1385,9 +1583,14 @@ class DecoderBackend:
                 f"Prompt requires {untruncated_max} tokens, exceeding "
                 f"max_length={self.max_length} with truncation='error'."
             )
+        all_sizing_questions = (
+            [*safe_questions, *(r for r in safe_reversals if r is not None)]
+            if safe_reversals is not None
+            else safe_questions
+        )
         state_ids = self._encode(safe_state)
         minimum = min(MIN_STATE_TOKENS, len(state_ids))
-        empty_max = max(len(self._prompt_ids("", q)) for q in safe_questions)
+        empty_max = max(len(self._prompt_ids("", q)) for q in all_sizing_questions)
         avail = self.max_length - empty_max
         if avail < minimum or not state_ids:
             raise BackendError("Question and options too long while preserving state.")
@@ -1401,7 +1604,15 @@ class DecoderBackend:
         while keep >= min_keep:
             shortened = slice_state_text(self._tokenizer, state_ids, keep, mode, self._escape)
             rows = [self._prompt_ids(shortened, q) for q in safe_questions]
-            overflow = max(map(len, rows)) - self.max_length
+            rev_max = (
+                max(
+                    (len(self._prompt_ids(shortened, r)) for r in safe_reversals if r is not None),
+                    default=0,
+                )
+                if safe_reversals is not None
+                else 0
+            )
+            overflow = max(max(map(len, rows)), rev_max) - self.max_length
             if overflow <= 0:
                 self._truncated_states += 1
                 self._group_truncated = True
@@ -1432,6 +1643,61 @@ class DecoderBackend:
             0
         ]
 
+    def _fallback_auto_pass2(
+        self,
+        state_text: str,
+        mode: TruncationMode,
+        rows: list[list[float]],
+        suffix_counts: list[int],
+        auto_reversals: list[str | None],
+    ) -> None:
+        """Run Pass-2 reversals when a subclass or test double overrides ``_run_group``."""
+        pending = [
+            (pos, rev, suffix_counts[pos])
+            for pos, rev in enumerate(auto_reversals)
+            if rev is not None and _top2_margin(rows[pos][: suffix_counts[pos]]) < self.order_cutoff
+        ]
+        if not pending:
+            return
+        self._active_counts = [cnt for _, _, cnt in pending]
+        self._active_reread_eligible = [False] * len(pending)
+        self._active_auto_reversals = None
+        self._active_truncation = mode
+        try:
+            rev_rows = self._guard(
+                lambda: self._run_group(state_text, [rev for _, rev, _ in pending])
+            )
+        finally:
+            self._active_counts = None
+            self._active_reread_eligible = None
+            self._active_truncation = None
+        rev_prompt_tokens = list(self._group_prompt_tokens)
+        for p_idx, (pos, _, cnt) in enumerate(pending):
+            row1 = rows[pos][:cnt]
+            row2 = rev_rows[p_idx][:cnt]
+            rows[pos] = [0.5 * (a + b) for a, b in zip(row1, row2[::-1])]
+            self._group_orders[pos] = 2
+            self._group_passes[pos] = (
+                self._group_passes[pos] if pos < len(self._group_passes) else 1
+            ) + 1
+            if p_idx < len(rev_prompt_tokens) and rev_prompt_tokens[p_idx] > 0:
+                self._group_order_tokens[pos] = rev_prompt_tokens[p_idx]
+
+    def _decision_order_plan(
+        self,
+        req: DecisionRequest,
+        question: str,
+        texts: list[str],
+    ) -> tuple[list[tuple[int, ...]], str | None]:
+        """Return ``(pass1_orders, optional_auto_reversal_suffix)`` for one request."""
+        count = len(texts)
+        is_score = bool(getattr(req, "_is_score", False))
+        if is_score or count <= 1 or self.permutations == 1:
+            return [tuple(range(count))], None
+        if self.permutations == "auto":
+            return [tuple(range(count))], self._question_text(question, texts[::-1])
+        return balanced_option_orders(count, int(self.permutations)), None
+
     def score_batch(self, requests: list[DecisionRequest]) -> list[list[float]]:
         if not requests:
             return []
@@ -1440,7 +1706,9 @@ class DecoderBackend:
             self._truncated_states = 0
             self._last_truncated = [False] * len(requests)
             self._last_passes = [1] * len(requests)
+            self._last_orders = [1] * len(requests)
             self._last_reread_tokens = [0] * len(requests)
+            self._last_order_tokens = [0] * len(requests)
             for request in requests:
                 if len(request.choices) > self.max_options:
                     raise BackendError(
@@ -1452,70 +1720,88 @@ class DecoderBackend:
                 suffixes: list[str] = []
                 suffix_counts: list[int] = []
                 suffix_eligible: list[bool] = []
-                shifts: list[list[int]] = []
+                suffix_auto_reversals: list[str | None] = []
+                order_plans: list[list[tuple[int, ...]]] = []
                 for index in indexes:
                     req = requests[index]
                     texts = [self._escape(text) for text in self._candidates(req)]
                     question = self._escape(req.question)
                     count = len(texts)
-                    # Distinct, evenly spread rotations: a repeated rotation would
-                    # weight one option order twice (K=3 over two options).
-                    rotation = sorted(
-                        {
-                            round(step * count / self.permutations) % count
-                            for step in range(self.permutations)
-                        }
-                    )
-                    shifts.append(rotation)
+                    orders, auto_rev = self._decision_order_plan(req, question, texts)
+                    order_plans.append(orders)
                     can_reread = (
                         self.reread_below is not None
                         and not getattr(req, "_is_score", False)
-                        and len(rotation) == 1
+                        and len(orders) == 1
                         and not getattr(req, "images", None)
                     )
-                    for shift in rotation:
-                        rotated = texts[shift:] + texts[:shift]
-                        suffixes.append(self._question_text(question, rotated))
+                    for order in orders:
+                        permuted = [texts[opt_idx] for opt_idx in order]
+                        suffixes.append(self._question_text(question, permuted))
                         suffix_counts.append(count)
                         suffix_eligible.append(can_reread)
+                        suffix_auto_reversals.append(auto_rev)
+                has_auto = any(rev is not None for rev in suffix_auto_reversals)
                 self._active_counts = suffix_counts
                 self._active_reread_eligible = suffix_eligible
+                self._active_auto_reversals = suffix_auto_reversals if has_auto else None
                 self._active_truncation = mode
                 self._group_truncated = False
                 self._group_passes = [1] * len(suffixes)
+                self._group_orders = [1] * len(suffixes)
                 self._group_reread_tokens = [0] * len(suffixes)
+                self._group_order_tokens = [0] * len(suffixes)
                 self._group_prompt_tokens = [0] * len(suffixes)
+                self._group_shared_tokens = 0
+                self._group_auto_handled = False
                 try:
                     rows = self._guard(lambda: self._run_group(state_text, suffixes))
                 finally:
                     self._active_counts = None
                     self._active_reread_eligible = None
+                    self._active_auto_reversals = None
                     self._active_truncation = None
+                if has_auto and not self._group_auto_handled:
+                    self._fallback_auto_pass2(
+                        state_text, mode, rows, suffix_counts, suffix_auto_reversals
+                    )
                 group_was_truncated = self._group_truncated
                 group_passes = list(self._group_passes)
+                group_orders = list(self._group_orders)
                 group_reread_tokens = list(self._group_reread_tokens)
+                group_order_tokens = list(self._group_order_tokens)
+                group_prompt_tokens = list(self._group_prompt_tokens)
+                shared_tokens = self._group_shared_tokens
                 cursor = 0
-                for index, rotation in zip(indexes, shifts):
+                for index, orders in zip(indexes, order_plans):
                     self._last_truncated[index] = group_was_truncated
                     count = len(requests[index].choices)
                     totals = [0.0] * count
                     passes_sum = 0
+                    orders_sum = 0
                     reread_tok_sum = 0
-                    for shift in rotation:
+                    order_tok_sum = 0
+                    for ord_idx, order in enumerate(orders):
                         row = rows[cursor]
-                        if cursor < len(group_passes):
-                            passes_sum += group_passes[cursor]
-                        else:
-                            passes_sum += 1
+                        passes_sum += group_passes[cursor] if cursor < len(group_passes) else 1
+                        orders_sum += group_orders[cursor] if cursor < len(group_orders) else 1
                         if cursor < len(group_reread_tokens):
                             reread_tok_sum += group_reread_tokens[cursor]
+                        if cursor < len(group_order_tokens):
+                            order_tok_sum += group_order_tokens[cursor]
+                        if ord_idx > 0 and cursor < len(group_prompt_tokens):
+                            p_tok = group_prompt_tokens[cursor]
+                            if p_tok > 0:
+                                use_tw = self.two_way and p_tok <= TWO_WAY_MAX_TOKENS
+                                order_tok_sum += p_tok if use_tw else max(0, p_tok - shared_tokens)
                         cursor += 1
-                        # Option j sat at position (j - shift) mod count in this rotation.
-                        for option in range(count):
-                            totals[option] += row[(option - shift) % count]
+                        for pos, opt_idx in enumerate(order):
+                            totals[opt_idx] += row[pos]
                     self._last_passes[index] = passes_sum
+                    self._last_orders[index] = orders_sum
                     self._last_reread_tokens[index] = reread_tok_sum
-                    results[index] = [total / len(rotation) for total in totals]
+                    self._last_order_tokens[index] = order_tok_sum
+                    results[index] = [total / len(orders) for total in totals]
             self._warn_truncation("question and options")
             scores = [row for row in results if row is not None]
             if len(scores) != len(requests) or not all(
@@ -1637,7 +1923,9 @@ class DecoderBackend:
             self._truncated_states = 0
             self._last_truncated = [False] * len(decisions)
             self._last_passes = [1] * len(decisions)
+            self._last_orders = [1] * len(decisions)
             self._last_reread_tokens = [0] * len(decisions)
+            self._last_order_tokens = [0] * len(decisions)
             self._last_statement_truncated = [False] * len(statements)
             self._last_statement_passes = [1] * len(statements)
             self._last_statement_reread_tokens = [0] * len(statements)
@@ -1659,31 +1947,31 @@ class DecoderBackend:
                 suffixes: list[str] = []
                 suffix_counts: list[int] = []
                 suffix_eligible: list[bool] = []
+                suffix_auto_reversals: list[str | None] = []
                 plan: list[tuple[str, int, Any, Any]] = []
+                has_multi_order_choice = False
                 for item_idx in group_indexes:
                     kind, out_idx, req = items[item_idx]
                     if kind == "d":
                         texts = [self._escape(text) for text in self._candidates(req)]
                         question = self._escape(req.question)
                         count = len(texts)
-                        rotation = sorted(
-                            {
-                                round(step * count / self.permutations) % count
-                                for step in range(self.permutations)
-                            }
-                        )
+                        orders, auto_rev = self._decision_order_plan(req, question, texts)
+                        if len(orders) > 1 or auto_rev is not None:
+                            has_multi_order_choice = True
                         can_reread = (
                             self.reread_below is not None
                             and not getattr(req, "_is_score", False)
-                            and len(rotation) == 1
+                            and len(orders) == 1
                             and not getattr(req, "images", None)
                         )
-                        for shift in rotation:
-                            rotated = texts[shift:] + texts[:shift]
-                            suffixes.append(self._question_text(question, rotated))
+                        for order in orders:
+                            permuted = [texts[opt_idx] for opt_idx in order]
+                            suffixes.append(self._question_text(question, permuted))
                             suffix_counts.append(count)
                             suffix_eligible.append(can_reread)
-                        plan.append(("d", out_idx, count, rotation))
+                            suffix_auto_reversals.append(auto_rev)
+                        plan.append(("d", out_idx, count, orders))
                     elif self.prompt_format is not None:
                         safe_q, safe_opts, true_first = decision_statement_spec(
                             req, self.prompt_format, self._escape
@@ -1693,6 +1981,7 @@ class DecoderBackend:
                         suffix_eligible.append(
                             self.reread_below is not None and not getattr(req, "images", None)
                         )
+                        suffix_auto_reversals.append(None)
                         plan.append(("s_fmt", out_idx, true_first, None))
                     else:
                         suffixes.append(
@@ -1705,45 +1994,77 @@ class DecoderBackend:
                         suffix_eligible.append(
                             self.reread_below is not None and not getattr(req, "images", None)
                         )
+                        suffix_auto_reversals.append(None)
                         plan.append(("s_gen", out_idx, None, None))
+                has_auto = any(rev is not None for rev in suffix_auto_reversals)
                 self._active_counts = suffix_counts
                 self._active_reread_eligible = suffix_eligible
+                self._active_auto_reversals = suffix_auto_reversals if has_auto else None
                 self._active_truncation = mode
                 self._group_truncated = False
                 self._group_passes = [1] * len(suffixes)
+                self._group_orders = [1] * len(suffixes)
                 self._group_reread_tokens = [0] * len(suffixes)
+                self._group_order_tokens = [0] * len(suffixes)
                 self._group_prompt_tokens = [0] * len(suffixes)
-                self._share_prefix = len(group_indexes) > 1
+                self._group_shared_tokens = 0
+                self._group_auto_handled = False
+                self._share_prefix = len(group_indexes) > 1 and not (
+                    self.two_way and has_multi_order_choice
+                )
                 try:
                     rows = self._guard(lambda: self._run_group(state_text, suffixes))
                 finally:
                     self._active_counts = None
                     self._active_reread_eligible = None
+                    self._active_auto_reversals = None
                     self._active_truncation = None
                     self._share_prefix = False
+                if has_auto and not self._group_auto_handled:
+                    self._fallback_auto_pass2(
+                        state_text, mode, rows, suffix_counts, suffix_auto_reversals
+                    )
                 group_was_truncated = self._group_truncated
                 group_passes = list(self._group_passes)
+                group_orders = list(self._group_orders)
                 group_reread_tokens = list(self._group_reread_tokens)
+                group_order_tokens = list(self._group_order_tokens)
+                group_prompt_tokens = list(self._group_prompt_tokens)
+                shared_tokens = self._group_shared_tokens
                 cursor = 0
                 for step_kind, out_idx, arg1, arg2 in plan:
                     if step_kind == "d":
                         self._last_truncated[out_idx] = group_was_truncated
                         count = int(arg1)
-                        rotation = arg2
+                        orders = arg2
                         totals = [0.0] * count
                         passes_sum = 0
+                        orders_sum = 0
                         reread_tok_sum = 0
-                        for shift in rotation:
+                        order_tok_sum = 0
+                        for ord_idx, order in enumerate(orders):
                             row = rows[cursor]
                             passes_sum += group_passes[cursor] if cursor < len(group_passes) else 1
+                            orders_sum += group_orders[cursor] if cursor < len(group_orders) else 1
                             if cursor < len(group_reread_tokens):
                                 reread_tok_sum += group_reread_tokens[cursor]
+                            if cursor < len(group_order_tokens):
+                                order_tok_sum += group_order_tokens[cursor]
+                            if ord_idx > 0 and cursor < len(group_prompt_tokens):
+                                p_tok = group_prompt_tokens[cursor]
+                                if p_tok > 0:
+                                    use_tw = self.two_way and p_tok <= TWO_WAY_MAX_TOKENS
+                                    order_tok_sum += (
+                                        p_tok if use_tw else max(0, p_tok - shared_tokens)
+                                    )
                             cursor += 1
-                            for option in range(count):
-                                totals[option] += row[(option - shift) % count]
+                            for pos, opt_idx in enumerate(order):
+                                totals[opt_idx] += row[pos]
                         self._last_passes[out_idx] = passes_sum
+                        self._last_orders[out_idx] = orders_sum
                         self._last_reread_tokens[out_idx] = reread_tok_sum
-                        d_results[out_idx] = [total / len(rotation) for total in totals]
+                        self._last_order_tokens[out_idx] = order_tok_sum
+                        d_results[out_idx] = [total / len(orders) for total in totals]
                     elif step_kind == "s_fmt":
                         self._last_statement_truncated[out_idx] = group_was_truncated
                         self._last_statement_passes[out_idx] = (

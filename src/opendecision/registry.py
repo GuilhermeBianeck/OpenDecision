@@ -210,17 +210,26 @@ DECODERS = frozenset(
 
 def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> DecisionBackend:
     """Construct a lazy backend; auto selects by platform and free memory."""
-    from opendecision.backends.decoder import validate_reread_options
+    from opendecision.backends.decoder import validate_order_options, validate_reread_options
 
     if name == "auto":
         resolved = default_model(device)
     else:
         resolved = _resolve_name(name, device, _stacklevel=3)
-    if kwargs.get("permutations", 1) != 1 and resolved not in DECODERS:
-        raise BackendError(
-            f"Order averaging applies to decoder backends ({', '.join(sorted(DECODERS))}); "
-            f"{resolved} scores each option on its own and is already order-invariant."
+    if "permutations" in kwargs or "order_cutoff" in kwargs:
+        resolved_perms, _ = validate_order_options(
+            kwargs.get("permutations", 1),
+            kwargs.get("order_cutoff"),
         )
+        if resolved_perms != 1 and resolved not in DECODERS:
+            if resolved == "lightning_vision":
+                raise BackendError("Order averaging is not available on the vision backend.")
+            raise BackendError(
+                f"Order averaging applies to decoder backends ({', '.join(sorted(DECODERS))}); "
+                f"{resolved} scores each option on its own and is already order-invariant."
+            )
+        if resolved not in DECODERS and resolved != "lightning_vision":
+            kwargs = {k: v for k, v in kwargs.items() if k not in {"permutations", "order_cutoff"}}
     if "reread_below" in kwargs or "reread_max_tokens" in kwargs:
         resolved_reread, _ = validate_reread_options(
             kwargs.get("reread_below"), kwargs.get("reread_max_tokens")

@@ -2,10 +2,11 @@
 
 Five label-free properties a decision model should satisfy whatever its task
 accuracy, measured by
-`opendecision consistency --model NAME [--split test|all] [--calibration none] [--order-averaging K]`.
+`opendecision consistency --model NAME [--split test|all] [--calibration none] [--order-averaging K|auto] [--order-cutoff M]`.
 Committed reports live in
 [`benchmarks/reports/consistency/`](../benchmarks/reports/consistency/) (`test`
-and `all` splits for `lightning`, `saif`, `largha`, and `base`).
+and `all` splits for `lightning`, `saif`, `largha`, and `base`, plus
+`lightning-all-auto.json` for margin-gated order averaging).
 
 Because per-candidate-count calibration profiles fit discrete choice buckets
 (`K in {2, 4, 12}` on `core.jsonl`) and fall back to pooled `T_choice` at
@@ -61,20 +62,50 @@ cut position sensitivity sharply compared with `qwen35` (`20.2 %`).
 `tests/test_consistency.py` guards `base` (`0 %`), `largha` (`0 %`),
 `lightning` (`<= 15 %`), and `qwen35` (`<= 25 %`) on the `test` split.
 
-### Order-averaged scoring
+### Order-averaged scoring & margin-gated `auto` layouts
 
-Lettered decoder backends can average log-probabilities over rotated option
-orders via `--order-averaging K` or `DecisionModel(..., permutations=K)`:
+Lettered decoder backends can average log-probabilities over balanced option
+permutations via `--order-averaging K|auto [--order-cutoff 0.35]` or
+`DecisionModel(..., permutations=K|"auto", order_cutoff=0.35)`:
 
-| Backend | K | Flip rate (`all`) | Objective test accuracy | Warm test p50 |
-| --- | ---: | ---: | ---: | ---: |
-| `qwen35` | 1 | 20.2 % | 0.799 | 69.5 ms |
-| `qwen35` | 2 | 6.0 % | 0.802 | 142.2 ms |
-| `lightning` (`v2.0.6`) | 1 | 5.7 % | **0.9465** | 80.8 ms |
-| `lightning` (`K=2` rotation) | 2 | **0.6 %** | 0.945 | 267.1 ms |
+- **Balanced antipodal option layouts (`permutations = P >= 2`):** multi-order
+  scoring always evaluates identity `[0, ..., K-1]` first and exact reversal
+  `[K-1, ..., 0]` second (cancelling monotonic front-to-back position bias across
+  every option in two passes), followed for `P >= 3` by antipodally paired
+  Latin-square and coprime-stride cyclic shifts deduplicated cleanly (never
+  permuting ordered `score` rubric levels).
+- **Shared-KV `one-way` suffix rotation vs `two-way` KV invariance:** in causal
+  `one-way` mode (`two_way=False` or prompts `> 4,096` tokens), the shared state
+  prefix is encoded **once** (`_packed_tree_logits` / `_batched_suffix_logits` on
+  MLX; `_prefix_cache` + `_clone_hybrid_cache` on PyTorch) and only the rotated
+  `question + options` suffixes are scored. In bidirectional `two-way` mode
+  (`<= 4,096` tokens), state tokens attend forward to option tokens, so each
+  evaluated order runs a full bidirectional pass with zero state KV reuse.
+- **Margin-gated `permutations="auto"` (`order_cutoff = 0.35`):** runs Pass 1 in
+  identity order and returns immediately (`orders_evaluated = 1`, `0.0 ms` added
+  latency) whenever Pass-1 top-two probability margin `margin_1 >= order_cutoff`.
+  Only borderline decisions (`margin_1 < 0.35`, `10.8 %` of the 352 base choice
+  cases and `7.1 %` of `core.jsonl` objective test rows on `lightning`) run the
+  reversed-option Pass 2 and combine both passes symmetrically:
 
-`K=2` removes almost all residual order sensitivity at ~2× scoring cost; single-order
-`K=1` remains the default for sub-100 ms latency and shipped calibration profiles.
+| Backend | `--order-averaging` | Flip rate (`all`, `n=352`) | Objective test accuracy | Calibrated test ECE | Warm test p50 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `qwen35` | `1` | 20.2 % | 0.799 | — | 69.5 ms |
+| `qwen35` | `2` | 6.0 % | 0.802 | — | 142.2 ms |
+| `lightning` (`v2.0.6`) | `1` | 5.7 % (`20/352`) | 0.9465 | 0.0158 | **83.9 ms** |
+| `lightning` (`K=2` cyclic) | `2` | 0.6 % (`2/352`) | 0.9447 | — | 267.1 ms |
+| **`lightning` (`v2.0.6`, `cutoff=0.35`)** | **`auto`** | **0.28 % (`1/352`)** | **0.9551** | **0.0130** | **86.1 ms** |
+
+On `lightning` (`v2.0.6`, 16 GB Apple M5;
+[`lightning-all-auto.json`](../benchmarks/reports/consistency/lightning-all-auto.json)
+and [`lightning-order-auto-test.md`](../benchmarks/reports/lightning-order-auto-test.md)),
+`--order-averaging auto` cuts 352-case option-order flips by **95 %** (`5.68 % -> 0.28 %`,
+`100 %` stability across all `94` test `option_rotation` pairs), lifts objective
+test accuracy (`0.9465 -> 0.9551`) and calibrated ECE (`0.0158 -> 0.0130`), and
+holds warm median latency at **`86.1 ms`** (`+2.2 ms` over single-pass, **`3.1×`
+faster** than unconditional `267.1 ms` 2-pass re-prefill, `3.05 GB` peak Metal
+memory). Single-order `1` remains the default when zero second-pass tail calls
+are desired.
 
 ## 3. Appended-context robustness
 

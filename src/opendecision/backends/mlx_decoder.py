@@ -13,14 +13,17 @@ from typing import Any
 
 from opendecision.backends.catalog import MODEL_SPECS
 from opendecision.backends.decoder import (
+    DEFAULT_ORDER_CUTOFF,
     DEFAULT_REREAD_MAX_TOKENS,
     HEADER_READ_AGAIN,
     SYSTEM_PROMPT,
     TWO_WAY_MAX_TOKENS,
     TWO_WAY_PROBE_EPSILON,
     DecoderBackend,
+    OrderAveraging,
     _average_reread_logprobs,
     _softmax_probs,
+    _top2_margin,
     aggregate_group_logprobs,
     build_label_readout,
 )
@@ -61,6 +64,8 @@ class MLXDecoderBackend(DecoderBackend):
         *,
         device: str = "auto",
         precision: str | None = None,
+        permutations: OrderAveraging = 1,
+        order_cutoff: float | None = DEFAULT_ORDER_CUTOFF,
         two_way: bool = False,
         reread_below: float | None = None,
         reread_max_tokens: int | None = DEFAULT_REREAD_MAX_TOKENS,
@@ -73,6 +78,8 @@ class MLXDecoderBackend(DecoderBackend):
         super().__init__(
             device="mps",
             precision=None,
+            permutations=permutations,
+            order_cutoff=order_cutoff,
             two_way=two_way,
             reread_below=reread_below,
             reread_max_tokens=reread_max_tokens,
@@ -517,21 +524,39 @@ class MLXDecoderBackend(DecoderBackend):
     def _run_group(self, state_text: str, suffixes: list[str]) -> list[list[float]]:
         mx = self._mx
         prompts = self._fit_prompts(state_text, suffixes)
+        auto_reversals = self._active_auto_reversals
         self._group_passes = [1] * len(prompts)
+        self._group_orders = [1] * len(prompts)
         self._group_reread_tokens = [0] * len(prompts)
+        self._group_order_tokens = [0] * len(prompts)
         self._group_prompt_tokens = [len(prompt) for prompt in prompts]
+        self._group_auto_handled = True
         use_two_way = self.two_way and not getattr(self, "_share_prefix", False)
         one_way_indexes = [
             index
             for index, prompt in enumerate(prompts)
             if not (use_two_way and len(prompt) <= TWO_WAY_MAX_TOKENS)
         ]
-        # A single one-way question needs no fork or separate prefix invocation.
-        shared = (
-            common_prefix_length([prompts[index] for index in one_way_indexes])
-            if len(one_way_indexes) > 1
-            else 0
-        )
+        one_way_auto_rev_prompts: dict[int, list[int]] = {}
+        if auto_reversals is not None and one_way_indexes:
+            for idx in one_way_indexes:
+                rev_text = auto_reversals[idx]
+                if rev_text is not None:
+                    one_way_auto_rev_prompts[idx] = self._prompt_ids(
+                        self._fitted_state, self._escape(rev_text)
+                    )
+        # Share the common prefix across multiple one-way prompts or across a one-way
+        # auto-reversal candidate so Pass 2 never re-prefills the state prefix.
+        if len(one_way_indexes) > 1:
+            shared_candidates = [prompts[index] for index in one_way_indexes]
+            shared_candidates.extend(one_way_auto_rev_prompts.values())
+            shared = common_prefix_length(shared_candidates)
+        elif len(one_way_indexes) == 1 and one_way_indexes[0] in one_way_auto_rev_prompts:
+            idx0 = one_way_indexes[0]
+            shared = common_prefix_length([prompts[idx0], one_way_auto_rev_prompts[idx0]])
+        else:
+            shared = 0
+        self._group_shared_tokens = shared
         counts = self._active_counts
         eligible = self._active_reread_eligible
         batched_logprobs: dict[int, Any] = {}
@@ -540,7 +565,12 @@ class MLXDecoderBackend(DecoderBackend):
             if shared and len(one_way_indexes) > 1
             else []
         )
-        if one_way_suffixes and self._can_pack_tree(shared, one_way_suffixes):
+        # Retain a prefilled KVCache whenever one-way auto-reversal may need Pass 2.
+        if (
+            one_way_suffixes
+            and not one_way_auto_rev_prompts
+            and self._can_pack_tree(shared, one_way_suffixes)
+        ):
             cache = None
             tree_out = self._packed_tree_logits(
                 prompts[one_way_indexes[0]][:shared], one_way_suffixes
@@ -584,11 +614,75 @@ class MLXDecoderBackend(DecoderBackend):
             for selected, groups in zip(selected_arrays, option_groups)
         ]
 
+        if auto_reversals is not None:
+            shared_head = prompts[one_way_indexes[0]][:shared] if shared and one_way_indexes else []
+            auto_jobs: list[tuple[int, int, Any]] = []
+            batched_one_way_auto: list[tuple[int, list[int]]] = []
+            for index, rev_text in enumerate(auto_reversals):
+                if rev_text is None:
+                    continue
+                if _top2_margin(rows[index]) >= self.order_cutoff:
+                    continue
+                rev_ids = one_way_auto_rev_prompts.get(index)
+                if rev_ids is None:
+                    rev_ids = self._prompt_ids(self._fitted_state, self._escape(rev_text))
+                if use_two_way and len(rev_ids) <= TWO_WAY_MAX_TOKENS:
+                    logits_2 = self._two_way_last_logits(rev_ids).astype(mx.float32)
+                    logprobs_2 = logits_2 - mx.logsumexp(logits_2)
+                    auto_jobs.append(
+                        (index, len(rev_ids), logprobs_2[mx.array(option_flat_ids[index])])
+                    )
+                elif cache is not None and shared and rev_ids[:shared] == shared_head:
+                    batched_one_way_auto.append((index, rev_ids[shared:]))
+                else:
+                    logits_2 = self._last_logits(rev_ids, self._make_cache(self._lm)).astype(
+                        mx.float32
+                    )
+                    logprobs_2 = logits_2 - mx.logsumexp(logits_2)
+                    auto_jobs.append(
+                        (index, len(rev_ids), logprobs_2[mx.array(option_flat_ids[index])])
+                    )
+            if batched_one_way_auto:
+                rev_suffix_list = [suf for _, suf in batched_one_way_auto]
+                if len(rev_suffix_list) > 1 and self._can_batch_suffix_cache(
+                    cache, rev_suffix_list
+                ):
+                    batch_out_2 = self._batched_suffix_logits(rev_suffix_list, cache).astype(
+                        mx.float32
+                    )
+                    lse_2 = mx.logsumexp(batch_out_2, axis=-1, keepdims=True)
+                    all_lp_2 = batch_out_2 - lse_2
+                    for pos, (index, suf) in enumerate(batched_one_way_auto):
+                        auto_jobs.append(
+                            (index, len(suf), all_lp_2[pos][mx.array(option_flat_ids[index])])
+                        )
+                else:
+                    for pos, (index, suf) in enumerate(batched_one_way_auto):
+                        need_copy = pos < len(batched_one_way_auto) - 1 or (
+                            self.reread_below is not None
+                        )
+                        fork_2 = copy.deepcopy(cache) if need_copy else cache
+                        logits_2 = self._last_logits(suf, fork_2).astype(mx.float32)
+                        logprobs_2 = logits_2 - mx.logsumexp(logits_2)
+                        auto_jobs.append(
+                            (index, len(suf), logprobs_2[mx.array(option_flat_ids[index])])
+                        )
+            if auto_jobs:
+                mx.eval(*(arr for _, _, arr in auto_jobs))
+                for index, extra_tok, selected_2 in auto_jobs:
+                    scores_2 = aggregate_group_logprobs(selected_2.tolist(), option_groups[index])
+                    rows[index] = [0.5 * (a + b) for a, b in zip(rows[index], scores_2[::-1])]
+                    self._group_orders[index] = 2
+                    self._group_passes[index] += 1
+                    self._group_order_tokens[index] = extra_tok
+
         if self.reread_below is not None:
             reread_jobs: list[tuple[int, int, Any]] = []
             shared_head = prompts[one_way_indexes[0]][:shared] if shared and one_way_indexes else []
             for index, (prompt, row_first) in enumerate(zip(prompts, rows)):
                 if eligible is not None and not eligible[index]:
+                    continue
+                if self._group_orders[index] > 1:
                     continue
                 if max(_softmax_probs(row_first)) >= self.reread_below:
                     continue
