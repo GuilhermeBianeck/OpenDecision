@@ -10,6 +10,7 @@ from opendecision.backends.decoder import (
     DECISION_STATEMENT_OPTIONS_V1,
     DECISION_STATEMENT_OPTIONS_V2,
     LETTERS,
+    SAIF_WIDE_LABELS,
     WIDE_LABELS,
     DecoderBackend,
 )
@@ -23,6 +24,8 @@ class FakeTokenizer:
 
     def __init__(self):
         self.vocabulary: dict[str, int] = {label: index for index, label in enumerate(WIDE_LABELS)}
+        for label in SAIF_WIDE_LABELS:
+            self.vocabulary.setdefault(label, len(self.vocabulary))
 
     def encode(self, text, add_special_tokens=False):
         ids = []
@@ -475,3 +478,347 @@ def test_pytorch_qwen35_hybrid_cache_clones_without_calling_linear_crop(
         )
     assert len(cached_1) == 3
     assert cached_2 == pytest.approx(expected_2, abs=1e-5)
+
+
+def test_decoder_init_precision_docstring_and_transformers_version_compat(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import contextlib
+    from types import SimpleNamespace
+
+    from opendecision.backends.decoder import (
+        _resolve_cache_kwarg,
+        _transformers_version_tuple,
+    )
+
+    assert "255" in (DecoderBackend.__doc__ or "")
+    assert "WIDE_LABELS" in (DecoderBackend.__doc__ or "")
+    assert "at most 26" not in (DecoderBackend.__doc__ or "")
+
+    opts = backend_options("decoder")
+    assert DecoderBackend(**opts, device="auto", precision=None).precision is None
+    assert DecoderBackend(**opts, device="cpu", precision=None).precision == "float32"
+    assert DecoderBackend(**opts, device="cuda", precision=None).precision == "bfloat16"
+    assert DecoderBackend(**opts, device="mps", precision=None).precision == "bfloat16"
+
+    assert _transformers_version_tuple("4.52.3") == (4, 52)
+    assert _transformers_version_tuple("4.55.9.dev0") == (4, 55)
+    assert _transformers_version_tuple("4.56.0") == (4, 56)
+    assert _transformers_version_tuple("5.40.0rc1") == (5, 40)
+
+    # Verify load() passes torch_dtype= on transformers < 4.56 and dtype= on >= 4.56,
+    # and _prefix_cache / _letter_logprobs support forward(..., cache=...) + out.cache (5.40+):
+    class _FalsyCache:
+        def __init__(self) -> None:
+            self.crops: list[int] = []
+
+        def __len__(self) -> int:
+            return 0  # falsy in boolean context!
+
+        def crop(self, n: int) -> None:
+            self.crops.append(n)
+
+    class _CacheOnlyModel:
+        def __init__(self) -> None:
+            self.seen_kwargs: list[dict[str, object]] = []
+
+        def to(self, _dev: str) -> _CacheOnlyModel:
+            return self
+
+        def eval(self) -> _CacheOnlyModel:
+            return self
+
+        def forward(
+            self,
+            *,
+            input_ids: object,
+            cache: object = None,
+            use_cache: bool = False,
+            logits_to_keep: int = 0,
+        ) -> object:
+            self.seen_kwargs.append(
+                {"cache": cache, "use_cache": use_cache, "logits_to_keep": logits_to_keep}
+            )
+            out_cache = _FalsyCache() if cache is None else cache
+            vec = [-4.0] * 320
+            vec[1] = -0.2
+            return SimpleNamespace(logits=_MiniTensor([[vec]]), cache=out_cache)
+
+        __call__ = forward
+
+    class _BothKwargsModel:
+        def forward(
+            self, *, input_ids: object, past_key_values: object = None, cache: object = None
+        ) -> object:
+            return None
+
+    assert _resolve_cache_kwarg(_CacheOnlyModel()) == "cache"
+    assert _resolve_cache_kwarg(_BothKwargsModel()) == "past_key_values"
+
+    class _MiniTensor:
+        def __init__(self, data: object) -> None:
+            self.data = data
+            self.device = "cpu"
+
+        def float(self) -> _MiniTensor:
+            return self
+
+        def cpu(self) -> _MiniTensor:
+            return self
+
+        def tolist(self) -> object:
+            return list(self.data)  # type: ignore[arg-type]
+
+        def __getitem__(self, item: object) -> _MiniTensor:
+            if item == (0, -1):
+                return _MiniTensor(self.data[0][-1])  # type: ignore[index]
+            if isinstance(item, _MiniTensor):
+                return _MiniTensor([self.data[i] for i in item.data])  # type: ignore[index,union-attr]
+            raise AssertionError(f"Unexpected index {item!r}")
+
+    fake_torch = SimpleNamespace(
+        float32="torch_fp32_sentinel",
+        bfloat16="torch_bf16_sentinel",
+        cuda=SimpleNamespace(is_available=lambda: False),
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)),
+        inference_mode=contextlib.nullcontext,
+        tensor=lambda data, device=None: _MiniTensor(data),
+        log_softmax=lambda vec, dim=-1: vec,
+    )
+
+    tok = FakeTokenizer()
+    tok.unk_token_id = -1  # type: ignore[attr-defined]
+    for marker in ("<|im_start|>", "<|im_end|>"):
+        tok.vocabulary.setdefault(marker, len(tok.vocabulary))
+    tok.convert_tokens_to_ids = lambda m: tok.vocabulary.get(m)  # type: ignore[attr-defined]
+
+    seen_loader_kwargs: list[dict[str, object]] = []
+    cache_only_model = _CacheOnlyModel()
+
+    class _FakeAutoCausalLM:
+        @staticmethod
+        def from_pretrained(_model_id: str, **kw: object) -> _CacheOnlyModel:
+            seen_loader_kwargs.append(dict(kw))
+            return cache_only_model
+
+    class _FakeAutoTokenizer:
+        @staticmethod
+        def from_pretrained(_model_id: str, **_kw: object) -> FakeTokenizer:
+            return tok
+
+    import sys
+
+    for tf_ver, expected_key in (
+        ("4.52.3", "torch_dtype"),
+        ("4.55.2", "torch_dtype"),
+        ("4.56.0", "dtype"),
+        ("5.40.0", "dtype"),
+    ):
+        fake_tf = SimpleNamespace(
+            __version__=tf_ver,
+            AutoModelForCausalLM=_FakeAutoCausalLM,
+            AutoTokenizer=_FakeAutoTokenizer,
+        )
+        monkeypatch.setitem(sys.modules, "torch", fake_torch)
+        monkeypatch.setitem(sys.modules, "transformers", fake_tf)
+        b = DecoderBackend(**opts, device="cpu", labels=LETTERS)
+        b.load()
+        assert expected_key in seen_loader_kwargs[-1]
+        other_key = "dtype" if expected_key == "torch_dtype" else "torch_dtype"
+        assert other_key not in seen_loader_kwargs[-1]
+        assert seen_loader_kwargs[-1][expected_key] == "torch_fp32_sentinel"
+        assert b._cache_kwarg == "cache"
+
+    # Exercise _prefix_cache and _letter_logprobs against cache-only model with falsy out.cache:
+    cache_only_model.seen_kwargs.clear()
+    rows = b.score_batch([DecisionRequest(state="ctx", question="Pick?", choices=["a", "b"])])
+    assert len(rows) == 1 and rows[0][1] > rows[0][0]
+    assert cache_only_model.seen_kwargs[0]["cache"] is None
+    assert isinstance(cache_only_model.seen_kwargs[1]["cache"], _FalsyCache)
+    assert len(cache_only_model.seen_kwargs[1]["cache"].crops) == 1
+
+
+def test_real_transformers_qwen3_load_end_to_end(tmp_path):
+    """End-to-end DecoderBackend.load() on a tiny Qwen3ForCausalLM checkpoint (4.52.3+ and 5.x)."""
+    import json as _json
+
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("tokenizers")
+    transformers = pytest.importorskip("transformers")
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import WhitespaceSplit
+
+    vocab: dict[str, int] = {"<unk>": 0, "<pad>": 1}
+    for tok_str in ("<|im_start|>", "<|im_end|>", "<think>", "</think>", *LETTERS):
+        vocab.setdefault(tok_str, len(vocab))
+    while len(vocab) < 128:
+        vocab[f"w_{len(vocab)}"] = len(vocab)
+
+    raw_tok = Tokenizer(WordLevel(vocab=vocab, unk_token="<unk>"))
+    raw_tok.pre_tokenizer = WhitespaceSplit()
+    fast_tok = transformers.PreTrainedTokenizerFast(
+        tokenizer_object=raw_tok,
+        unk_token="<unk>",
+        pad_token="<pad>",
+        additional_special_tokens=["<|im_start|>", "<|im_end|>", "<think>", "</think>"],
+    )
+    fast_tok.save_pretrained(str(tmp_path))
+    tcfg_path = tmp_path / "tokenizer_config.json"
+    tcfg_data = _json.loads(tcfg_path.read_text(encoding="utf-8"))
+    tcfg_data["tokenizer_class"] = "PreTrainedTokenizerFast"
+    tcfg_path.write_text(_json.dumps(tcfg_data, indent=2), encoding="utf-8")
+
+    torch.manual_seed(13)
+    cfg = transformers.Qwen3Config(
+        vocab_size=len(vocab),
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=16,
+    )
+    transformers.Qwen3ForCausalLM(cfg).eval().save_pretrained(str(tmp_path))
+
+    backend = DecoderBackend(
+        name="decoder",
+        model_id=str(tmp_path),
+        revision=None,  # type: ignore[arg-type]
+        family="decoder",
+        context_limit=2048,
+        device="cpu",
+        labels=LETTERS,
+        two_way=False,
+    )
+    assert backend.precision == "float32"
+    backend.load()
+    scores = backend.score_choices(state="w_40 w_41", question="w_42", choices=["w_43", "w_44"])
+    assert len(scores) == 2 and all(isinstance(v, float) for v in scores)
+
+
+def test_nan_and_inf_are_never_laundered_and_fail_closed():
+    import math
+
+    from opendecision.backends.decoder import (
+        _average_reread_logprobs,
+        _softmax_probs,
+        aggregate_group_logprobs,
+    )
+
+    # 1. aggregate_group_logprobs: max([-inf, nan]) in Python returns -inf unless NaN is checked first!
+    agg = aggregate_group_logprobs(
+        [float("-inf"), float("nan"), -1.0, -2.0],
+        [[0, 1], [2, 3]],
+    )
+    assert math.isnan(agg[0])
+    assert agg[1] == pytest.approx(math.log(math.exp(-1.0) + math.exp(-2.0)))
+
+    # 2. _softmax_probs: NaN or +inf must return all-NaN, while all -inf returns uniform 1/N:
+    for bad in (
+        [float("nan"), -1.0],
+        [-1.0, float("nan")],
+        [float("inf"), -1.0],
+        [-1.0, float("inf")],
+    ):
+        probs = _softmax_probs(bad)
+        assert len(probs) == 2 and all(math.isnan(p) for p in probs)
+    assert _softmax_probs([float("-inf"), float("-inf")]) == [0.5, 0.5]
+    assert all(
+        math.isnan(v)
+        for v in _average_reread_logprobs([float("-inf"), float("-inf")], [-0.2, -1.5])
+    )
+
+    # 3. _run_group skips auto_reversals and reread_below on non-finite Pass-1 outputs and fails closed:
+    for bad_score in (float("nan"), float("inf"), float("-inf")):
+        backend = fake_backend(
+            permutations="auto",
+            order_cutoff=0.99,
+            reread_below=0.99,
+            reread_max_tokens=2000,
+        )
+        calls = 0
+
+        def broken_logprobs(cache, prefix_length, suffix_ids):
+            nonlocal calls
+            calls += 1
+            return [bad_score, -1.0, -2.0]
+
+        backend._letter_logprobs = broken_logprobs
+        with pytest.raises(BackendError, match="missing or non-finite candidate scores"):
+            backend.score_batch([DecisionRequest(state="s", question="q?", choices=["a", "b"])])
+        assert calls == 1, "Pass 2 (auto-reversal / reread) must be skipped on non-finite Pass 1"
+
+        calls = 0
+        with pytest.raises(BackendError, match="missing or non-finite statement scores"):
+            backend.score_statements([StatementRequest(state="s", statement="claim")])
+        assert calls == 1
+
+        calls = 0
+        with pytest.raises(BackendError, match="missing or non-finite"):
+            backend.score_mixed(
+                [DecisionRequest(state="s", question="q?", choices=["a", "b"])],
+                [StatementRequest(state="s", statement="claim")],
+            )
+        assert calls == 2  # 1 pass per item in group, zero Pass-2 calls
+
+
+def test_untruncated_prompt_near_max_length_succeeds_without_premature_backend_error():
+    from opendecision.errors import InputTooLongError
+
+    # template="short" gives a 6-token prefix ("<|im_start|>user \n Context: \n ok \n \n" -> 7 tokens).
+    # With max_length=128 and MIN_STATE_TOKENS=32, a 108-token suffix has longest=108 in [96, 128),
+    # and total prompt = 7 + 108 = 115 <= 128 (fits without truncation!).
+    q_words = " ".join(f"qw{i}" for i in range(85))
+    for mode in ("head_tail", "prefix", "error"):
+        b = fake_backend(max_length=128, template="short", truncation=mode)
+        [row] = b.score_batch(
+            [DecisionRequest(state="ok", question=q_words, choices=["a", "best"])]
+        )
+        suffix_len = len(b._encode(b.suffixes[-1]))
+        assert 96 <= suffix_len < 128
+        assert len(b.prefixes[-1]) + suffix_len <= 128
+        assert row[1] > row[0]
+
+    # When suffix alone >= max_length, head_tail/prefix raise BackendError and error raises InputTooLongError:
+    huge_q = " ".join(f"qw{i}" for i in range(140))
+    with pytest.raises(BackendError, match="too long"):
+        fake_backend(max_length=128, template="short", truncation="head_tail").score_batch(
+            [DecisionRequest(state="ok", question=huge_q, choices=["a", "best"])]
+        )
+    with pytest.raises(InputTooLongError):
+        fake_backend(max_length=128, template="short", truncation="error").score_batch(
+            [DecisionRequest(state="ok", question=huge_q, choices=["a", "best"])]
+        )
+
+
+def test_saif_wide_labels_default_and_synthetic_tokenizer_fallback():
+    from opendecision.backends.decoder import _build_backend_label_readout
+
+    assert len(SAIF_WIDE_LABELS) == 255
+    assert len(set(SAIF_WIDE_LABELS)) == 255
+    assert SAIF_WIDE_LABELS[:26] == tuple(LETTERS)
+    assert all(len(lbl) == 2 and lbl.isalpha() and lbl.isupper() for lbl in SAIF_WIDE_LABELS[26:])
+
+    saif_b = fake_backend(prompt_format="saif-di-v1")
+    assert saif_b.labels == SAIF_WIDE_LABELS
+    assert saif_b.max_options == 255
+    choices_255 = [f"c{i}" for i in range(254)] + ["best_last"]
+    q_255 = saif_b._question_text("Pick?", choices_255)
+    assert (
+        "A: c0" in q_255 and "Z: c25" in q_255 and "AA: c26" in q_255 and "JT: best_last" in q_255
+    )
+
+    # Synthetic character-only tokenizer lacking 2-letter tokens falls back gracefully ONLY when allow_saif_fallback=True:
+    class _CharOnlyTok:
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            return [ord(ch) for ch in text]
+
+    fallback_readout = _build_backend_label_readout(
+        _CharOnlyTok(), SAIF_WIDE_LABELS, "", allow_saif_fallback=True
+    )
+    assert fallback_readout.labels == tuple(LETTERS)
+    with pytest.raises(BackendError, match="not a single token"):
+        _build_backend_label_readout(
+            _CharOnlyTok(), SAIF_WIDE_LABELS, "", allow_saif_fallback=False
+        )

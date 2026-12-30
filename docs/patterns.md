@@ -14,17 +14,17 @@ retrieval reranker and an entailment encoder answer different questions well.
 Measured on the committed corpus, the same question put to two backends has
 moved accuracy from 0.15 to 0.85, and from none of eight to six of eight.
 
-| Question shape | `task=` | Backend | The measurement |
+| Question shape | `task=` | Backend (portable) | The measurement |
 | --- | --- | --- | --- |
-| Is this statement supported by the state? | `verification` | `base` | 0.963 against 0.446 for `multilingual` |
-| Which candidate matches this topic? | `relevance` | `multilingual` | 0.85 top-one against 0.15 for `base` scoring each candidate separately |
-| Order every candidate | `ranking` | `multilingual` | NDCG 0.983 against 0.867 for `base` |
-| Rate on ordered levels | `rubric` | `smart` | exact level 0.611 against 0.361 for `tiny` |
-| Apply a rule stated in the state | `policy` | `base` | 0.750 against 0.487 for `decoder` |
-| Judge candidates annotated by your own code | `stated_facts` | `decoder` | 6 of 8 from bare notation; `multilingual` 0 of 8 |
-| Many candidates in one question | `wide_choice` | `decoder` | 0.917 on twelve options against 0.333 for `tiny` |
-| Many questions about one state | `many_questions` | `decoder` | 2.8 s against 41 s for `base` |
-| General labelling | `classification` | `decoder` | 0.618 against 0.346 for `tiny` |
+| Is this statement supported by the state? | `verification` | `lightning` (`base`) | `0.963` (`0.0100` negation gap, `1.14%` opinion flip); `base` `0.963` (`13.9 ms` MPS p50, 3-way `unsupported`) against `0.446` for `largha` / `multilingual` |
+| Which candidate matches this topic? | `relevance` | `multilingual` | `0.85` top-one (`19.6 ms` MPS p50) against `0.25` / `0.15` for `base` |
+| Order every candidate | `ranking` | `saif` (`largha`) | NDCG `1.000` (`35.8 ms` p50, `2.31 GB` peak), `lightning` `0.995`, `largha` `0.988` (`22.6 ms` ONNX CPU, `0.0%` order flips) against `0.867` for `base` |
+| Rate on ordered levels | `rubric` | `lightning` (`smart`) | exact level `0.958` (`0.991` within one, `0.095` expected step error), `saif` `0.833`, `smart` `0.611` against `0.361` for `tiny` |
+| Apply a rule stated in the state | `policy` | `lightning` (`base`) | `0.987` agent-control (`208 / 231` public), `saif` `1.000` (`189 / 231` public), `base` `0.750` against `0.487` for `decoder` |
+| Judge candidates annotated by your own code | `stated_facts` | `decoder` | `6 of 8` from bare notation (`+7.7` Elo) against `0 of 8` for `multilingual` (`lightning` `208 / 231` on structured public criteria) |
+| Many candidates in one question | `wide_choice` | `lightning` (`decoder`) | `1.000` across all `156` twelve-option rows (`saif` `0.994`, `decoder` `0.699` / `0.917` unperturbed) against `0.244` (`0.333`) for `tiny` |
+| Many questions about one state | `many_questions` | `decoder` | `0.88 s` (`qwen35` `1.02 s`) against `4.18 s` for `base` on 13 booleans over a `1,500`-token shared state (`saif` / `lightning` pack shared prefixes) |
+| General labelling | `classification` | `lightning` (`largha`) | `0.956` objective / `0.9465` pooled (`0.0158` calibrated ECE, `208 / 231` public), `largha` `25.1 ms` CPU against `0.346` / `0.571` for `tiny` (`lightning_vision` `4.08 GB` peak for images) |
 
 ```python
 model = DecisionModel(task="relevance")  # resolves to multilingual
@@ -44,13 +44,14 @@ score is not a judgement, and it fails silently rather than loudly.
 
 ## More candidates than one round can hold
 
-Backends cap their options: the decoder scores at most 26, and a cross-encoder
-pays a forward pass for every candidate in a request. `choose_wide` scores
-candidates in groups, promotes the strongest of each, and repeats until one
-round holds them all.
+Backends cap their options: 255-label decoders and `largha` score at most 255
+options in one pass, and a cross-encoder pays a forward pass for every
+candidate in a request. `choose_wide` scores candidates in groups (up to 2,048
+total), promotes the strongest of each, and repeats until one round holds them
+all.
 
 ```python
-result = model.choose_wide(state=ticket, question="Which department?", choices=all_180)
+result = model.choose_wide(state=ticket, question="Which department?", choices=all_400)
 result.metadata["elimination_rounds"], result.metadata["finalists"]
 ```
 
@@ -187,10 +188,11 @@ answers = model.ask(
 ```
 
 Cost depends on the backend. The cross-encoders read the state once per
-candidate, so questions and options multiply the state cost; the `decoder`
-backend encodes each distinct state once and answers every question from that
-cache. On a 1,500-token state, thirteen boolean questions take about 2.8 s
-through `decoder` and about 41 s through `base`.
+candidate, so questions and options multiply the state cost; causal decoders
+encode each distinct state once and answer every question from that prefix
+(with `_packed_tree_logits` packing shared prefixes on `lightning` and `saif`).
+On a 1,500-token state in `bfloat16`, thirteen boolean questions take `0.88 s`
+through `decoder` (`1.02 s` through `qwen35`) against `4.18 s` through `base`.
 
 ## Gate on confidence, not only on the answer
 

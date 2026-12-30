@@ -1,9 +1,9 @@
 # Roadmap
 
-OpenDecision shipped **`0.3.0`** on 30 December 2026 (`M6`–`M9` closed),
-following **`0.2.0`** on 24 October 2026 (`M1`–`M5` closed). Full `M6`–`M9`
-specifications and the deferred `M10` backlog live in
-[ecosystem-requirements.md](ecosystem-requirements.md) under
+OpenDecision shipped **`0.3.0`** on 30 December 2026 (`M6`–`M9` closed) and
+completed `M10` (`#56`, `#57`, `#62`, `#63`) on `main`, following **`0.2.0`** on
+24 October 2026 (`M1`–`M5` closed). Full `M6`–`M10` specifications and `v0.4+`
+directions live in [ecosystem-requirements.md](ecosystem-requirements.md) under
 [Master Epic #76](https://github.com/GuilhermeBianeck/OpenDecision/issues/76).
 
 ## Shipped in `0.3.0` (`M6`–`M9`, closed)

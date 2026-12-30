@@ -41,7 +41,9 @@ explicit fallback options, and routing as the native API.
 - `state` is text, a record, or a list of texts, exactly as in the native API.
 - `model` is accepted as given; the response names the checkpoint that answered.
 - `choice` picks one option. `criteria` maps each option name to a description,
-  or `null` for none.
+  or `null` for none; optional `fallback` and `idk_cutoff` select the named
+  fallback option when renormalized non-fallback top probability falls below
+  `idk_cutoff`.
 - `score` rates on ordered levels, lowest first.
 - `noul` is a statement; the answer is the probability that it is true.
   Optional `criteria.true` and `criteria.false` spell out the boundary.
@@ -78,10 +80,12 @@ abstention, so the most probable option is always reported; use the native
 
 `usage.input_tokens` counts the rendered state once plus each instruction,
 option and level, with the checkpoint's own tokenizer. `usage.processed_input_tokens`
-equals `usage.input_tokens` on single-pass decisions and includes second-pass
-prompt tokens whenever conditional prefill re-reading (`--reread-below`) runs.
-`output_tokens` is always zero (except for experimental `box` questions):
-answers are read off prefill forward passes and no text is generated.
+equals `usage.input_tokens` on single-pass decisions and includes additional
+prompt tokens whenever conditional prefill re-reading (`--reread-below`),
+adaptive image re-reading (`--image-reread-below`), or multi-order option
+averaging (`--order-averaging`) runs. `output_tokens` is always zero (except
+for experimental `box` questions): answers are read off prefill forward passes
+and no text is generated.
 
 ## Limits and errors
 
@@ -106,8 +110,10 @@ answers are read off prefill forward passes and no text is generated.
 
 ## Images
 
-With the `lightning_vision` backend, `state` may contain images and the
-request may carry a top-level `images` list; the experimental `box` question
+With the `lightning_vision` backend, `state` may contain images, the request
+may carry a top-level `images` list or a named `assets` reference map (up to 8
+deduplicated offline images referenced via `[REF]`, `{{REF}}`, `asset:REF`, or
+`{"type": "asset", "asset": "REF"}`), and the experimental `box` question
 locates something in the request's one image. See [images](images.md).
 
 ## OpenAI Decisions format: `POST /v1/decisions`
@@ -140,8 +146,9 @@ and `400`/`413`/`415`/`422`/`429` guards as `/v1/systemone`.
 ```
 
 - `input` may be plain text, a structured JSON object/array, or OpenAI content
-  blocks (`input_text` / `text` and inline base64 `data:image/...;base64,...`
-  `input_image` / `image_url` blocks). Remote `http://` and `https://` image
+  blocks (`input_text` / `text`, inline base64 `data:image/...;base64,...`
+  `input_image` / `image_url` blocks, and named `asset` blocks resolved against
+  an optional top-level `assets` map). Remote `http://` and `https://` image
   URLs are never fetched and return HTTP `422`.
 - Question `id`s are optional and default to `"0"`, `"1"`, ...; duplicate IDs
   are rejected with `422`.

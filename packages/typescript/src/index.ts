@@ -1,6 +1,9 @@
 /** Context to decide about: text, a record with named fields, or a list of texts. */
 export type StateValue = string | Record<string, unknown> | string[];
 
+/** State truncation policy when a tokenized prompt exceeds the backend's `max_length`. */
+export type TruncationMode = "head_tail" | "prefix" | "error";
+
 /** Supported inline image formats in a named `assets` reference map. */
 export type ImageAssetFormat = "png" | "jpg" | "jpeg" | "webp" | "gif";
 
@@ -19,6 +22,7 @@ export interface ChoiceOption {
   description?: string | null;
   not_for?: string | null;
   examples?: string[] | null;
+  is_fallback?: boolean;
 }
 
 /** A finite-choice request, evaluated locally by a resident HTTP server. */
@@ -28,7 +32,9 @@ export interface DecisionRequest {
   choices: (string | ChoiceOption)[];
   abstain_threshold?: number | null;
   margin_threshold?: number | null;
+  idk_cutoff?: number | null;
   include_raw_scores?: boolean;
+  truncation?: TruncationMode | null;
   images?: string[];
   assets?: Record<string, ImageAsset>;
 }
@@ -59,6 +65,7 @@ export interface BooleanRequest {
   margin_threshold?: number | null;
   /** Abstain when the state neither supports nor contradicts the statement; NLI backends only. */
   unsupported_threshold?: number | null;
+  truncation?: TruncationMode | null;
   images?: string[];
   assets?: Record<string, ImageAsset>;
 }
@@ -82,6 +89,7 @@ export interface ScoreRequest {
   abstain_threshold?: number | null;
   margin_threshold?: number | null;
   include_raw_scores?: boolean;
+  truncation?: TruncationMode | null;
 }
 
 export interface ScoreResult {
@@ -104,6 +112,7 @@ export interface ChoiceQuestion {
   choices: (string | ChoiceOption)[];
   abstain_threshold?: number | null;
   margin_threshold?: number | null;
+  idk_cutoff?: number | null;
   include_raw_scores?: boolean;
 }
 
@@ -130,6 +139,7 @@ export type Question = ChoiceQuestion | BooleanQuestion | ScoreQuestion;
 export interface AskRequest {
   state: StateValue;
   questions: Record<string, Question>;
+  truncation?: TruncationMode | null;
   images?: string[];
   assets?: Record<string, ImageAsset>;
 }
@@ -155,6 +165,7 @@ export interface MultiLabelRequest {
   abstain_threshold?: number | null;
   margin_threshold?: number | null;
   unsupported_threshold?: number | null;
+  truncation?: TruncationMode | null;
 }
 
 /** Any JSON value: instructions and criteria may be text, a record or a list. */
@@ -166,6 +177,8 @@ export interface SystemOneChoice {
   instructions: JsonValue;
   /** 2 to 255 options. */
   criteria: Record<string, JsonValue>;
+  fallback?: string | null;
+  idk_cutoff?: number | null;
 }
 
 /** Shared format: rate on 2 to 10 ordered levels, lowest first. */
@@ -196,6 +209,7 @@ export interface SystemOneRequest {
   state: StateValue;
   model: string;
   questions: Record<string, SystemOneQuestion>;
+  idk_cutoff?: number | null;
   /** Up to eight images as base64 data URIs or image parts; images may also sit inside `state`. */
   images?: JsonValue[];
   /** Named inline base64 image assets referenced across `state` and `questions`, deduplicated up to eight images. */
@@ -258,7 +272,20 @@ export interface OpenAIInputImageBlock {
   detail?: "auto" | "low" | "high" | "original" | null;
 }
 
-export type OpenAIInputContentBlock = OpenAIInputTextBlock | OpenAIInputImageBlock;
+/** Named image asset reference block inside an OpenAI `/v1/decisions` `input` array. */
+export interface OpenAIInputAssetBlock {
+  type: "asset" | "image_asset";
+  asset?: string;
+  ref?: string;
+  name?: string;
+  id?: string;
+  asset_id?: string;
+}
+
+export type OpenAIInputContentBlock =
+  | OpenAIInputTextBlock
+  | OpenAIInputImageBlock
+  | OpenAIInputAssetBlock;
 
 export interface OpenAIInputMessage {
   role: "user" | "system" | "developer";
@@ -360,7 +387,7 @@ export interface OpenAIDecisionsRequest {
   assets?: Record<string, ImageAsset>;
   safety_identifier?: string | null;
   idk_cutoff?: number | null;
-  truncation?: "head_tail" | "prefix" | "error" | null;
+  truncation?: TruncationMode | null;
 }
 
 export interface PredicateAnswer {

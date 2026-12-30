@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from opendecision.backends.catalog import MODEL_SPECS, backend_options
 from opendecision.backends.decision_mlx import DecisionMLXBackend
 from opendecision.backends.decoder import (
+    SAIF_WIDE_LABELS,
     TWO_WAY_MAX_TOKENS,
     WIDE_LABELS,
     DecoderBackend,
@@ -30,6 +31,8 @@ class _WordTokenizer:
 
     def __init__(self) -> None:
         self.vocab: dict[str, int] = {label: idx for idx, label in enumerate(WIDE_LABELS)}
+        for label in SAIF_WIDE_LABELS:
+            self.vocab.setdefault(label, len(self.vocab))
 
     def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
         tokens: list[int] = []
@@ -962,3 +965,164 @@ def test_real_mlx_lm_qwen3_and_qwen3_5_two_way_and_probe_latency() -> None:
     )
     assert len(rows) == 2 and all(len(r) == 2 for r in rows)
     assert all(math.isfinite(v) for row in rows for v in row)
+
+
+def test_can_pack_tree_guards_and_mlx_nan_fail_closed() -> None:
+    backend, _, _ = _build_fake_mlx_backend(two_way=False)
+
+    def _full_layer(
+        *,
+        use_sliding: bool = False,
+        with_post_norm: bool = True,
+        head_style: str = "n_heads",
+        missing_proj: str | None = None,
+        is_attention_layer: bool | None = None,
+    ) -> Any:
+        att_attrs: dict[str, Any] = {
+            "q_proj": object(),
+            "k_proj": object(),
+            "v_proj": object(),
+            "o_proj": object(),
+            "rope": object(),
+        }
+        if missing_proj is not None:
+            att_attrs.pop(missing_proj, None)
+        if head_style == "n_heads":
+            att_attrs["n_heads"] = 4
+            att_attrs["n_kv_heads"] = 2
+        elif head_style == "num_attention_heads":
+            att_attrs["num_attention_heads"] = 4
+            att_attrs["num_key_value_heads"] = 2
+        layer_attrs: dict[str, Any] = {
+            "input_layernorm": object(),
+            "mlp": object(),
+            "self_attn": SimpleNamespace(**att_attrs),
+            "use_sliding": use_sliding,
+        }
+        if with_post_norm:
+            layer_attrs["post_attention_layernorm"] = object()
+        if is_attention_layer is not None:
+            layer_attrs["is_attention_layer"] = is_attention_layer
+        return SimpleNamespace(**layer_attrs)
+
+    backend._lm = SimpleNamespace(model=SimpleNamespace(layers=[_full_layer(head_style="n_heads")]))
+    assert backend._can_pack_tree(8, [[1, 2], [3, 4]]) is True
+
+    backend._lm = SimpleNamespace(
+        model=SimpleNamespace(layers=[_full_layer(head_style="num_attention_heads")])
+    )
+    assert backend._can_pack_tree(8, [[1, 2], [3, 4]]) is True
+
+    for broken_layer in (
+        _full_layer(with_post_norm=False),
+        _full_layer(use_sliding=True),
+        _full_layer(head_style="none"),
+        _full_layer(missing_proj="k_proj"),
+        _full_layer(missing_proj="v_proj"),
+        _full_layer(missing_proj="o_proj"),
+        _full_layer(is_attention_layer=False),
+    ):
+        backend._lm = SimpleNamespace(model=SimpleNamespace(layers=[broken_layer]))
+        assert backend._can_pack_tree(8, [[1, 2], [3, 4]]) is False
+
+    # MLX _run_group skips Pass-2 auto-reversal & reread on non-finite Pass-1 outputs and fails closed:
+    nan_b, _, _ = _build_fake_mlx_backend(two_way=True, permutations=1)
+    nan_b.permutations = "auto"
+    nan_b.order_cutoff = 0.99
+    nan_b.reread_below = 0.99
+    calls = 0
+
+    def nan_logits(_ids: list[int]) -> _ToyVector:
+        nonlocal calls
+        calls += 1
+        return _ToyVector([float("nan")] * 400)
+
+    nan_b._two_way_last_logits = nan_logits  # type: ignore[method-assign]
+    with pytest.raises(BackendError, match="missing or non-finite candidate scores"):
+        nan_b.score_batch([DecisionRequest(state="s", question="Q?", choices=["a", "b"])])
+    assert calls == 1
+
+
+def test_real_mlx_lm_pure_full_attention_packed_tree_logits_qwen3_and_llama() -> None:
+    mx = pytest.importorskip("mlx.core")
+    if not mx.metal.is_available():
+        pytest.skip("Apple Metal GPU is unavailable")
+    qwen3 = pytest.importorskip("mlx_lm.models.qwen3")
+    llama = pytest.importorskip("mlx_lm.models.llama")
+    cache_mod = pytest.importorskip("mlx_lm.models.cache")
+
+    tok = _WordTokenizer()
+    vocab_size = max(tok.vocab.values()) + 64
+
+    mx.random.seed(31)
+    q3_model = qwen3.Model(
+        qwen3.ModelArgs(
+            model_type="qwen3",
+            hidden_size=32,
+            num_hidden_layers=2,
+            intermediate_size=64,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            rms_norm_eps=1e-6,
+            vocab_size=vocab_size,
+            max_position_embeddings=512,
+            rope_theta=10000.0,
+            head_dim=8,
+            tie_word_embeddings=True,
+        )
+    )
+    q3_model.eval()
+    mx.eval(q3_model.parameters())
+
+    llama_model = llama.Model(
+        llama.ModelArgs(
+            model_type="llama",
+            hidden_size=32,
+            num_hidden_layers=2,
+            intermediate_size=64,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            rms_norm_eps=1e-6,
+            vocab_size=vocab_size,
+            max_position_embeddings=512,
+            rope_theta=10000.0,
+            head_dim=8,
+            tie_word_embeddings=False,
+        )
+    )
+    llama_model.eval()
+    mx.eval(llama_model.parameters())
+
+    prefix = [1, 3, 5, 7, 9]
+    suffixes = [[2, 4, 6], [8, 10]]
+
+    for pure_model in (q3_model, llama_model):
+        b = create_backend("qwen35", two_way=False)
+        assert isinstance(b, MLXDecoderBackend)
+        b._mx = mx
+        b._lm = pure_model
+        b._make_cache = cache_mod.make_prompt_cache
+        b._tokenizer = tok
+        b._letter_ids = [tok.vocab[label] for label in b.labels]
+        b._model = pure_model
+
+        assert b._can_pack_tree(len(prefix), suffixes) is True
+        packed = b._packed_tree_logits(prefix, suffixes).astype(mx.float32)
+        mx.eval(packed)
+
+        for branch_idx, suf in enumerate(suffixes):
+            c = b._make_cache(pure_model)
+            b._prefill(prefix, c)
+            ref = b._last_logits(suf, c).astype(mx.float32)
+            mx.eval(ref)
+            diff = float(mx.max(mx.abs(packed[branch_idx] - ref)).item())
+            assert diff < 1e-4, f"packed tree diverged from cached forward by {diff}"
+
+        # End-to-end one-way score_batch exercises _packed_tree_logits across shared-state requests:
+        rows = b.score_batch(
+            [
+                DecisionRequest(state="shared ticket state", question="Q1?", choices=["a", "b"]),
+                DecisionRequest(state="shared ticket state", question="Q2?", choices=["c", "d"]),
+            ]
+        )
+        assert len(rows) == 2 and all(math.isfinite(v) for row in rows for v in row)

@@ -21,6 +21,12 @@ jobs:
       - run: ruff format --check .
       - run: pytest --cov=opendecision --cov-report=term-missing
       - run: python -m build
+      - name: Smoke-test built wheel in isolated venv
+        run: |
+          python -m venv /tmp/od-ci-venv
+          /tmp/od-ci-venv/bin/pip install dist/*.whl
+          /tmp/od-ci-venv/bin/python -c 'import opendecision; assert opendecision.DecisionModel("demo").choose(state="dup charge", question="team?", choices=["billing", "tech"]).choice in ("billing", "tech")'
+          rm -rf /tmp/od-ci-venv
   typescript:
     runs-on: ubuntu-latest
     steps:

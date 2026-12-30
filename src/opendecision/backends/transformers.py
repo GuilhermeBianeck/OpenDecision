@@ -171,8 +171,6 @@ class TransformersBackend:
             if self._model is not None:
                 return
             started = time.perf_counter()
-            if self.name in MODEL_SPECS:
-                check_memory(MODEL_SPECS[self.name], device=self.device)
             try:
                 import torch
                 from transformers import AutoModelForSequenceClassification, AutoTokenizer
@@ -181,7 +179,10 @@ class TransformersBackend:
                     "Local inference requires optional dependencies. "
                     "Install with: pip install -e '.[inference]'"
                 ) from exc
-            self.device = select_device(self.device, torch)
+            target_device = select_device(self.device, torch)
+            if self.name in MODEL_SPECS:
+                check_memory(MODEL_SPECS[self.name], device=target_device)
+            self.device = target_device
             if self.precision is None:
                 self.precision = default_precision(self.device)
             if self.device == "cpu" and self.precision == "float16":

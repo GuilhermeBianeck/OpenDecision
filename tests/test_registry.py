@@ -117,10 +117,14 @@ def test_auto_cuda_uses_torch_cuda_mem_get_info_when_available(monkeypatch):
     assert backend.name == "saif_torch"
 
 
-def test_explicit_largha_qwen35_saif_and_lightning_device_routing():
+def test_explicit_largha_qwen35_saif_and_lightning_device_routing(monkeypatch):
+    from opendecision import registry
     from opendecision.backends.decision_mlx import DecisionMLXBackend
     from opendecision.backends.decoder import DecoderBackend
     from opendecision.backends.largha import LarghaBackend
+
+    monkeypatch.setattr(registry.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(registry.platform, "machine", lambda: "arm64")
 
     largha = create_backend("largha", device="cpu")
     assert isinstance(largha, LarghaBackend)
@@ -144,7 +148,12 @@ def test_explicit_largha_qwen35_saif_and_lightning_device_routing():
     assert create_backend("saif-2b").model_id == saif_mlx.model_id
     assert create_backend("saif-2b-r3").model_id == saif_mlx.model_id
 
-    for dev in ("cpu", "cuda"):
+    lightning_mlx = create_backend("lightning")
+    assert isinstance(lightning_mlx, DecisionMLXBackend)
+    assert lightning_mlx.name == "lightning"
+    assert lightning_mlx.model_id == MODEL_SPECS["lightning"]["model_id"]
+
+    for dev in ("cpu", "cuda", "cuda:0"):
         saif_pt = create_backend("saif", device=dev)
         assert isinstance(saif_pt, DecoderBackend)
         assert not isinstance(saif_pt, DecisionMLXBackend)
@@ -154,20 +163,124 @@ def test_explicit_largha_qwen35_saif_and_lightning_device_routing():
         assert saif_pt.two_way is True
         assert saif_pt.prompt_format == "saif-di-v1"
 
-    lightning_pt = create_backend("lightning", device="cuda")
-    assert isinstance(lightning_pt, DecoderBackend)
-    assert lightning_pt.name == "lightning_torch"
-    assert lightning_pt.model_id == "h2oai/h2o-lightning-4b"
-    assert lightning_pt.revision == "16910602afefc1ac381cc2a2e6f4fd51856b8ac4"
-    assert lightning_pt.max_length == 8192
-    assert lightning_pt.two_way is True
-    assert lightning_pt.prompt_format == "cygnet-trimmed-v2"
-    assert create_backend("lightning-torch", device="cuda").model_id == lightning_pt.model_id
+        lightning_pt = create_backend("lightning", device=dev)
+        assert isinstance(lightning_pt, DecoderBackend)
+        assert not isinstance(lightning_pt, DecisionMLXBackend)
+        assert lightning_pt.name == "lightning_torch"
+        assert lightning_pt.model_id == "h2oai/h2o-lightning-4b"
+        assert lightning_pt.revision == "16910602afefc1ac381cc2a2e6f4fd51856b8ac4"
+        assert lightning_pt.max_length == 8192
+        assert lightning_pt.two_way is True
+        assert lightning_pt.prompt_format == "cygnet-trimmed-v2"
+    assert create_backend("lightning-torch", device="cuda").model_id == "h2oai/h2o-lightning-4b"
+
+    # Off-Mac device="auto" routes saif and lightning (and aliases) to PyTorch variants.
+    for system, machine in (("Linux", "x86_64"), ("Windows", "AMD64"), ("Darwin", "x86_64")):
+        monkeypatch.setattr(registry.platform, "system", lambda s=system: s)
+        monkeypatch.setattr(registry.platform, "machine", lambda m=machine: m)
+        off_mac_saif = create_backend("saif")
+        assert isinstance(off_mac_saif, DecoderBackend)
+        assert off_mac_saif.name == "saif_torch"
+        assert create_backend("saif-2b").name == "saif_torch"
+
+        off_mac_lightning = create_backend("lightning")
+        assert isinstance(off_mac_lightning, DecoderBackend)
+        assert off_mac_lightning.name == "lightning_torch"
+        assert create_backend("h2o").name == "lightning_torch"
 
     explicit_pt = create_backend("saif_torch", device="mps")
     assert isinstance(explicit_pt, DecoderBackend)
     assert explicit_pt.name == "saif_torch"
     assert explicit_pt.model_id == "GyrTech/saif-2b-r3"
+
+
+def test_pull_model_defaults_to_auto_and_resolves_mlx_on_apple_and_torch_off_mac(
+    monkeypatch, tmp_path
+):
+    import inspect
+
+    from opendecision import registry
+
+    assert inspect.signature(pull_model).parameters["device"].default == "auto"
+
+    snap_dir = tmp_path / "snap"
+    snap_dir.mkdir()
+    (snap_dir / "model.safetensors").write_bytes(b"weights")
+    downloads: list[tuple[str, str]] = []
+    created: list[tuple[str, str]] = []
+
+    def fake_snapshot_download(*, repo_id, revision, allow_patterns):
+        downloads.append((repo_id, revision))
+        return str(snap_dir)
+
+    def fake_create_backend(name, device="auto", **kwargs):
+        created.append((name, device))
+        return SimpleNamespace(
+            device="mps" if device == "auto" else device,
+            precision="float16",
+            score_choices=lambda **kw: [1.25, -0.5],
+        )
+
+    monkeypatch.setitem(
+        sys.modules,
+        "huggingface_hub",
+        SimpleNamespace(snapshot_download=fake_snapshot_download),
+    )
+    monkeypatch.setattr(registry, "create_backend", fake_create_backend)
+
+    # Apple Silicon default pull("saif") / pull("lightning") pulls MLX checkpoints on device="auto".
+    monkeypatch.setattr(registry.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(registry.platform, "machine", lambda: "arm64")
+    res_saif = pull_model("saif")
+    assert res_saif["name"] == "saif"
+    assert res_saif["model_id"] == MODEL_SPECS["saif"]["model_id"]
+    assert created[-1] == ("saif", "auto")
+
+    res_lightning = pull_model("lightning")
+    assert res_lightning["name"] == "lightning"
+    assert res_lightning["model_id"] == MODEL_SPECS["lightning"]["model_id"]
+    assert created[-1] == ("lightning", "auto")
+
+    # Explicit CPU on Apple Silicon pulls PyTorch variants.
+    res_cpu = pull_model("lightning", device="cpu")
+    assert res_cpu["name"] == "lightning_torch"
+    assert created[-1] == ("lightning_torch", "cpu")
+
+    # Off-Mac default pull("saif") / pull("lightning") pulls PyTorch variants on device="auto".
+    monkeypatch.setattr(registry.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(registry.platform, "machine", lambda: "x86_64")
+    res_linux_saif = pull_model("saif")
+    assert res_linux_saif["name"] == "saif_torch"
+    assert downloads[-1][0] == MODEL_SPECS["saif_torch"]["model_id"]
+    assert created[-1] == ("saif_torch", "auto")
+
+
+def test_cuda_available_detects_wsl2_dev_dxg_before_torch_is_imported(monkeypatch):
+    import builtins
+
+    from opendecision import memory, registry
+
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    monkeypatch.setattr(registry.os, "name", "posix")
+    monkeypatch.setattr(memory.sys, "platform", "linux")
+
+    def fake_exists(self):
+        return str(self) == "/dev/dxg"
+
+    monkeypatch.setattr(registry.Path, "exists", fake_exists)
+    monkeypatch.setattr(registry.importlib.util, "find_spec", lambda name: object())
+
+    fake_torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True))
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "torch":
+            sys.modules["torch"] = fake_torch
+            return fake_torch
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    assert registry._cuda_available() is True
 
 
 def test_unknown_backend_is_actionable():

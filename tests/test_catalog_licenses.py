@@ -10,9 +10,15 @@ from pathlib import Path
 import pytest
 
 from opendecision import memory, registry
-from opendecision.backends.catalog import MODEL_SPECS
+from opendecision.backends.catalog import MODEL_SPECS, VERIFIED_DATE
 from opendecision.errors import BackendError
-from opendecision.registry import _resolve_name, create_backend, default_model, pull_model
+from opendecision.registry import (
+    _resolve_name,
+    create_backend,
+    default_model,
+    list_models,
+    pull_model,
+)
 from opendecision.routing import profiles
 
 OSI_LICENSES = frozenset({"Apache-2.0", "MIT"})
@@ -85,6 +91,16 @@ def test_active_catalog_entries_emit_no_deprecation_warning():
             create_backend(name)
     dep_warnings = [w for w in caught if issubclass(w.category, DeprecationWarning)]
     assert dep_warnings == []
+
+
+def test_verified_date_and_lightning_vision_probe_budget_refresh():
+    assert VERIFIED_DATE == "2026-12-30"
+    assert list_models()[0]["license_verified_at"] == "2026-12-30"
+    vision = MODEL_SPECS["lightning_vision"]
+    assert vision["memory_bytes"] == 4_081_000_000
+    assert "8 images" in vision["description"]
+    assert "assets" in vision["description"]
+    assert "0.80" in vision["description"] and "3.28 MP" in vision["description"]
 
 
 def test_default_model_and_routing_never_recommend_deprecated_or_non_osi_models(monkeypatch):

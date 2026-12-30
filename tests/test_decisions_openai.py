@@ -683,3 +683,85 @@ def test_in_process_and_loopback_python_client_decisions_parity():
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def test_nested_image_blocks_validated_before_asset_rewrite_and_bare_option_ids_preserved(client):
+    # 1) Nested image blocks with remote URLs in image_url / image / url or invalid detail/extra
+    #    fields on asset:IMG_1 blocks must be rejected with 422 before AssetBinder rewrites them.
+    bad_inputs = [
+        {"nested": {"type": "image", "url": "https://example.com/x.png"}},
+        {"nested": {"type": "image", "image": "http://example.com/x.png"}},
+        {"nested": {"type": "input_image", "url": "https://example.com/x.png"}},
+        {"nested": {"type": "input_image", "image_url": "asset:IMG_1", "detail": "bogus"}},
+        {"nested": {"type": "input_image", "image_url": "asset:IMG_1", "extra": 123}},
+        [{"record": 1}, {"type": "image_url", "image_url": "asset:IMG_1", "extra": True}],
+    ]
+    for bad_inp in bad_inputs:
+        res = client.post(
+            DECISIONS_PATH,
+            json={
+                "model": "lightning_vision",
+                "assets": {"IMG_1": {"type": "image", "format": "png", "data_base64": PNG_B64}},
+                "input": bad_inp,
+                "questions": [{"id": "q", "type": "predicate", "statement": "Check IMG_1."}],
+            },
+        )
+        assert res.status_code == 422, (bad_inp, res.text)
+
+    # 2) Bare str options referencing assets preserve caller option IDs and fallback="IMG_1":
+    req = OpenAIDecisionsRequest.model_validate(
+        {
+            "model": "lightning_vision",
+            "assets": {
+                "IMG_1": {"type": "image", "format": "png", "data_base64": PNG_B64},
+                "IMG_2": {"type": "image", "format": "png", "data_base64": PNG_B64},
+            },
+            "input": "Compare [IMG_1] and [IMG_2]",
+            "questions": [
+                {
+                    "id": "match",
+                    "type": "choice",
+                    "question": "Which panel?",
+                    "options": ["IMG_1", "IMG_2", "neither"],
+                    "fallback": "IMG_1",
+                    "idk_cutoff": 0.75,
+                }
+            ],
+        }
+    )
+    native = req.questions[0].to_native_choices()
+    assert [c.label if hasattr(c, "label") else c for c in native] == ["IMG_1", "IMG_2", "neither"]
+    assert native[0].description == "[image 1]" and native[0].is_fallback is True
+    assert native[1].description == "[image 2]" and native[1].is_fallback is False
+    assert native[2] == "neither"
+
+
+def test_decision_id_includes_idk_cutoff_and_truncation_and_rubric_double_dash_keys(client):
+    engine = DecisionModel("demo")
+    base_req = {
+        "model": "demo",
+        "input": "ambiguous ticket",
+        "questions": [
+            {
+                "id": "route",
+                "type": "choice",
+                "question": "Which team?",
+                "options": ["billing", "support", {"id": "unknown", "is_fallback": True}],
+            },
+            {
+                "id": "flags",
+                "type": "score",
+                "question": "Flag tier?",
+                "rubric": {"--1": "first flag", "--2": "second flag"},
+            },
+        ],
+    }
+    r_default = engine.decisions(base_req)
+    r_cutoff = engine.decisions({**base_req, "idk_cutoff": 0.80})
+    r_trunc = engine.decisions({**base_req, "truncation": "prefix"})
+    assert len({r_default.id, r_cutoff.id, r_trunc.id}) == 3
+    assert list(r_default.answers[1].probabilities) == ["0", "1"]
+
+    # Extreme nesting returns 422 instead of 500 RecursionError:
+    deep_res = post_raw(client, b"[" * 2000 + b"]" * 2000)
+    assert deep_res.status_code == 422

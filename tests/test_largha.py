@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import itertools
 import math
+import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -288,6 +291,109 @@ def test_largha_state_truncation_and_overlong_options_and_wide_choices():
     )
     assert wide_res.metadata["elimination_rounds"] >= 1
     assert wide_res.choice is not None
+
+
+def test_largha_load_resolves_auto_to_cuda_before_vram_memory_check(monkeypatch):
+    from opendecision import memory
+
+    monkeypatch.delenv("OPENDECISION_SKIP_MEMORY_CHECK", raising=False)
+    monkeypatch.setattr(memory, "host_memory_info", lambda: (64_000_000_000, 64_000_000_000))
+    download_calls: list[str] = []
+    fake_torch = SimpleNamespace(
+        cuda=SimpleNamespace(
+            is_available=lambda: True,
+            device_count=lambda: 1,
+            mem_get_info=lambda idx=0: (200_000_000, 2_000_000_000),
+        ),
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)),
+        bfloat16="bfloat16",
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(
+        sys.modules,
+        "huggingface_hub",
+        SimpleNamespace(snapshot_download=lambda **kw: download_calls.append(kw["repo_id"])),
+    )
+    backend = LarghaBackend(device="auto")
+    with pytest.raises(BackendError, match="Not enough free memory to load largha"):
+        backend.load()
+    assert download_calls == []
+    assert backend.device == "auto"
+
+
+def test_largha_head_sdpa_matches_onnx_export_fallback_and_init_lock_is_thread_safe(monkeypatch):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    from opendecision.backends.largha import (
+        _TORCH_INIT_LOCK,
+        _skip_torch_random_init,
+        build_largha_torch_model,
+    )
+
+    assert isinstance(_TORCH_INIT_LOCK, type(threading.Lock()))
+    orig_normal = torch.nn.init.normal_
+    orig_trunc_normal = torch.nn.init.trunc_normal_
+
+    ecfg = {
+        "architectures": ["ModernBertForMaskedLM"],
+        "model_type": "modernbert",
+        "vocab_size": 64,
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 4,
+        "local_attention": 8,
+        "global_attn_every_n_layers": 2,
+        "max_position_embeddings": 512,
+        "pad_token_id": 0,
+        "eos_token_id": 1,
+        "bos_token_id": 2,
+        "cls_token_id": 2,
+        "sep_token_id": 1,
+        "mask_token_id": 4,
+    }
+    rcfg = {"head_layers": 2, "max_len": 512, "head_max_len": 192}
+
+    errors: list[BaseException] = []
+
+    def _worker() -> None:
+        try:
+            for _ in range(4):
+                with _skip_torch_random_init(torch):
+                    pass
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert torch.nn.init.normal_ is orig_normal
+    assert torch.nn.init.trunc_normal_ is orig_trunc_normal
+
+    torch.manual_seed(7)
+    model = build_largha_torch_model(ecfg, rcfg, attn_implementation="eager").eval()
+    for p in model.parameters():
+        torch.nn.init.normal_(p, mean=0.0, std=0.05)
+
+    input_ids = torch.randint(5, 60, (4, 24), dtype=torch.long)
+    attention_mask = torch.ones((4, 24), dtype=torch.long)
+    attention_mask[1, 18:] = 0
+    attention_mask[2, 9:] = 0
+    attention_mask[3, 5:] = 0
+    marker_pos = torch.tensor([[1, 2, 3], [1, 4, 8], [1, 3, 6], [1, 2, 4]], dtype=torch.long)
+    qtype = torch.tensor([0, 1, 2, 0], dtype=torch.long)
+
+    with torch.no_grad():
+        monkeypatch.setattr(torch.onnx, "is_in_onnx_export", lambda: False)
+        sdpa_logits = model(input_ids, attention_mask, marker_pos, qtype)
+        monkeypatch.setattr(torch.onnx, "is_in_onnx_export", lambda: True)
+        eager_logits = model(input_ids, attention_mask, marker_pos, qtype)
+
+    max_diff = (sdpa_logits - eager_logits).abs().max().item()
+    assert max_diff < 1e-5
 
 
 def test_largha_cached_checkpoint_real_offline_smoke(monkeypatch):

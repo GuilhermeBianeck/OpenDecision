@@ -481,3 +481,231 @@ def test_http_endpoints_return_422_on_bad_assets_remote_urls_and_nine_images():
         )
         assert r_magic.status_code == 422
         assert "image/png" in r_magic.text
+
+
+def test_typed_image_asset_and_reserved_or_whitespace_key_rejection():
+    from opendecision.schemas import ImageAsset
+
+    typed = ImageAsset(type="image", format="png", data_base64=PNG_B64)
+    resolved = resolve_assets({"IMG_1": typed})
+    assert resolved["IMG_1"] == PNG_URI
+
+    for bad_key in ("image 1", "IMAGE  12", "IMG 1", " IMG_1", "IMG_1\n"):
+        with pytest.raises(ValueError, match="reserved|whitespace"):
+            resolve_assets({bad_key: typed})
+
+
+def test_asset_binder_token_boundaries_image_placeholder_passthrough_and_option_id_preservation():
+    # 1) Existing [image 1] placeholders are never corrupted even with assets named "image" or "img",
+    #    and 1-2 char lowercase keys ("a", "id", "in") never corrupt prose words ("Compare", "valid").
+    req = DecisionRequest(
+        state={
+            "already": "Existing [image 1] stays intact while [image] and image bind.",
+            "prose": "Compare a valid id in invoice with [a], {{id}}, and asset:in.",
+            "exact": "a",
+            "obj": {"type": "asset", "asset": "id"},
+        },
+        question="Which panel matches?",
+        choices=["IMG_1", "valid"],
+        idk_cutoff=0.80,
+        assets={
+            "image": {"type": "image", "format": "png", "data_base64": PNG_B64},
+            "a": {"type": "image", "format": "jpeg", "data_base64": JPEG_B64},
+            "id": {"type": "image", "format": "webp", "data_base64": WEBP_B64},
+            "in": {"type": "image", "format": "gif", "data_base64": GIF_B64},
+            "IMG_1": {"type": "image", "format": "png", "data_base64": PNG_B64},
+        },
+    )
+    assert req.state["already"] == (
+        "Existing [image 1] stays intact while [image 1] and [image 1] bind."
+    )
+    assert req.state["prose"] == (
+        "Compare a valid id in invoice with [image 2], [image 3], and [image 4]."
+    )
+    assert req.state["exact"] == "[image 2]"
+    assert req.state["obj"] == "[image 3]"
+    # Bare str choice "IMG_1" keeps its caller label "IMG_1" while promoting description="[image 5]",
+    # and untouched bare str choice "valid" remains a str.
+    assert req.labels == ["IMG_1", "valid"]
+    assert isinstance(req.choices[0], ChoiceOption)
+    assert req.choices[0].label == "IMG_1"
+    assert req.choices[0].description == "[image 5]"
+    assert req.choices[1] == "valid"
+
+    # Multi-char key "par" never corrupts "Compare" or "department":
+    req2 = DecisionRequest(
+        state="Compare department records against par.",
+        question="Keep?",
+        choices=["yes", "no"],
+        assets={"par": {"type": "image", "format": "png", "data_base64": PNG_B64}},
+    )
+    assert req2.state == "Compare department records against [image 1]."
+
+
+def test_corrupt_image_bytes_after_valid_header_return_422_and_locate_truncation_and_mixed_lock(
+    monkeypatch,
+):
+    pytest.importorskip("PIL")
+    from types import SimpleNamespace
+
+    from opendecision.backends.vision_mlx import (
+        BOX_MAX_TOKENS,
+        VisionDecisionBackend,
+        _pil,
+    )
+    from opendecision.errors import InputTooLongError
+    from opendecision.registry import create_backend
+
+    # PNG_URI has a valid 8-byte PNG signature followed by 64 zero bytes (corrupt IHDR/IDAT).
+    with pytest.raises(ValueError, match="Invalid or corrupt image payload"):
+        _pil(PNG_URI)
+
+    # Very large (> 4x budget) palette image resizes before RGB conversion cleanly:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("P", (3000, 2500), 1).save(buf, format="PNG", compress_level=1)
+    big_uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    downscaled = _pil(big_uri, max_pixels=400_000)
+    assert downscaled.mode == "RGB"
+    assert downscaled.width * downscaled.height <= 400_000
+
+    # Valid minimal 16x16 PNG for locate() and score_mixed() tests:
+    valid_buf = io.BytesIO()
+    Image.new("RGB", (16, 16), (120, 140, 160)).save(valid_buf, format="PNG")
+    valid_uri = "data:image/png;base64," + base64.b64encode(valid_buf.getvalue()).decode("ascii")
+
+    class _Chars:
+        def encode(self, text, add_special_tokens=False):
+            return [ord(c) for c in text]
+
+        def decode(self, ids):
+            return "".join(chr(i) for i in ids)
+
+    class _Arr:
+        def __init__(self, data, shape):
+            self._data = data
+            self.shape = shape
+
+        def __getitem__(self, item):
+            if item == (0, -1):
+                return _Arr(self._data[0][-1], (len(self._data[0][-1]),))
+            return _Arr([self._data[i] for i in item], (len(item),))
+
+        def astype(self, _dt):
+            return _Arr([float(x) for x in self._data], self.shape)
+
+        def __sub__(self, s):
+            return _Arr([x - s for x in self._data], self.shape)
+
+        def tolist(self):
+            return list(self._data)
+
+    import math
+    import sys
+
+    backend = create_backend("lightning_vision", max_length=420)
+    assert isinstance(backend, VisionDecisionBackend)
+    backend._tokenizer = _Chars()
+    backend._processor = object()
+    backend._letter_ids = [1, 2]
+    backend._mx = SimpleNamespace(
+        float32=float,
+        array=lambda v: list(v),
+        logsumexp=lambda v: (
+            max(v._data) + math.log(sum(math.exp(x - max(v._data)) for x in v._data))
+        ),
+        eval=lambda _v: None,
+    )
+    backend._prepare = lambda _p, *, images, prompts, **_k: {
+        "input_ids": _Arr(
+            [[1] * (len(prompts[0]) + 10 * len(images or []))],
+            (1, len(prompts[0]) + 10 * len(images or [])),
+        ),
+        "attention_mask": _Arr(
+            [[1] * (len(prompts[0]) + 10 * len(images or []))],
+            (1, len(prompts[0]) + 10 * len(images or [])),
+        ),
+    }
+    backend._model = SimpleNamespace(
+        config=SimpleNamespace(image_token_index=151655),
+        __call__=lambda *_a, **_k: SimpleNamespace(logits=_Arr([[[0.0, 2.0, 0.5]]], (1, 1, 3))),
+    )
+
+    class _CallableModel:
+        config = SimpleNamespace(image_token_index=151655)
+
+        def __call__(self, *_a, **_k):
+            return SimpleNamespace(logits=_Arr([[[0.0, 2.0, 0.5]]], (1, 1, 3)))
+
+    backend._model = _CallableModel()
+    monkeypatch.setattr(backend, "load", lambda: None)
+
+    seen_locate_prompts: list[str] = []
+    monkeypatch.setitem(
+        sys.modules,
+        "mlx_vlm",
+        SimpleNamespace(
+            generate=lambda _m, _p, prompt, **_kw: (
+                seen_locate_prompts.append(prompt),
+                SimpleNamespace(text='{"bbox_2d": [100, 200, 500, 600]}', generation_tokens=10),
+            )[1]
+        ),
+    )
+
+    # Corrupt PNG_URI raises ValueError (422) on both score_batch and locate (never 500 or 503!):
+    engine = DecisionModel(backend=backend, calibration=False)
+    with pytest.raises(ValueError, match="Invalid or corrupt image payload"):
+        engine.choose(state="[image 1]", question="Ok?", choices=["yes", "no"], images=[PNG_URI])
+    with pytest.raises(ValueError, match="Invalid or corrupt image payload"):
+        engine.locate(state="s", target="cup", image=PNG_URI)
+
+    # Over-budget locate raises InputTooLongError under truncation="error", and truncates under "head_tail":
+    long_state = "HEAD_" + ("x" * 400) + "_TAIL"
+    with pytest.raises(InputTooLongError):
+        backend.locate(long_state, "cup", valid_uri, truncation="error")
+    box, size, out_toks = backend.locate(long_state, "cup", valid_uri, truncation="head_tail")
+    assert box == [0.1, 0.2, 0.5, 0.6]
+    assert size == (16, 16) and out_toks == 10
+    assert len(seen_locate_prompts[-1]) + 10 <= backend.max_length - BOX_MAX_TOKENS
+
+    # Un-truncatable question + options exceeding max_length raises InputTooLongError (422):
+    with pytest.raises(InputTooLongError):
+        engine.choose(state="s", question="Q" * 500, choices=["a", "b"])
+
+    # score_mixed preserves cumulative _truncated_states across decisions + statements under _lock:
+    d_req = DecisionRequest(state=long_state, question="Pick?", choices=["a", "b"])
+    s_req = StatementRequest(state="short", statement="Ok.")
+    backend.score_mixed([d_req], [s_req])
+    assert backend._truncated_states == 1
+
+    # Verify HTTP 422 (not 500/503) for corrupt PNG_URI on /v1/decide and /v1/systemone box:
+    fastapi = pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from opendecision.server import create_app
+
+    assert fastapi is not None
+    with TestClient(create_app("lightning_vision", decision_model=engine)) as http:
+        r_corrupt_decide = http.post(
+            "/v1/decide",
+            json={
+                "state": "[image 1]",
+                "question": "Ok?",
+                "choices": ["yes", "no"],
+                "images": [PNG_URI],
+            },
+        )
+        assert r_corrupt_decide.status_code == 422
+        r_corrupt_box = http.post(
+            "/v1/systemone",
+            json={
+                "state": "[image 1]",
+                "model": "lightning_vision",
+                "images": [PNG_URI],
+                "questions": {"b": {"type": "box", "instructions": "cup"}},
+            },
+        )
+        assert r_corrupt_box.status_code == 422

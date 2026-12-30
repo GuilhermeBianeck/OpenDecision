@@ -8,12 +8,20 @@ from opendecision.cli import build_parser, main
 
 
 def test_models_and_doctor(capsys):
+    from opendecision.registry import default_model
+
+    pull_args = build_parser().parse_args(["pull"])
+    assert pull_args.device == "auto"
+
     assert main(["models"]) == 0
     assert any(model["name"] == "base" for model in json.loads(capsys.readouterr().out))
     assert main(["doctor"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["python"]
     assert isinstance(report["mps_available"], bool)
+    assert isinstance(report["memory"], dict)
+    assert set(report["memory"]) == {"device", "available_bytes", "total_bytes"}
+    assert report["recommended_backend"] == default_model(report["recommended_device"])
     if report["mps_available"] and not report["cuda_available"]:
         assert report["recommended_device"] == "mps"
     assert main(["tasks"]) == 0
@@ -541,7 +549,8 @@ def test_cli_calibrate_target_risk_requires_iid_and_rejects_correlated_datasets(
             )
         )
 
-    # 5. --target-risk 0.05 --iid on custom_iid.jsonl with N=65 (>= 59) zero-error examples succeeds!
+    # 5. --target-risk 0.05 --iid on custom_iid.jsonl with N=65 (>= 59) zero-error examples succeeds
+    # for pooled family (delta=0.05); N=65 < 72 (n_min for delta/2=0.025) so per-K second family is skipped!
     out_certified = tmp_path / "certified_iid.json"
     assert (
         main(
@@ -567,13 +576,79 @@ def test_cli_calibrate_target_risk_requires_iid_and_rejects_correlated_datasets(
     profile = CalibrationProfile.load(out_certified)
     assert profile.ltt_certificate is not None
     assert profile.ltt_certificate["certified"] is True
+    assert profile.ltt_certificate["primitive"] == "choice"
     assert profile.ltt_certificate["target_risk"] == pytest.approx(0.05)
     assert profile.ltt_certificate["delta"] == pytest.approx(0.05)
     assert profile.ltt_certificate["accepted_count"] == 65
     assert profile.ltt_certificate["error_count"] == 0
-    assert profile.certified_cutoff(2) is not None
+    assert profile.certified_cutoff() is not None
+    assert profile.certified_cutoff(2) is None
     assert profile.empirical_cutoff(2) is not None
     assert profile.empirical_cutoff(2)["certified"] is False
+
+    # 6. Multi-K validation dataset without --pooled allocates Bonferroni FWER family_delta = delta / (1 + |K|)!
+    multi_k_rows = []
+    for idx in range(10):
+        multi_k_rows.append(
+            {
+                "id": f"cal-{idx}",
+                "group_id": f"cal-g-{idx}",
+                "split": "calibration",
+                "family": "objective",
+                "kind": "choice",
+                "state": f"billing invoice #{idx}",
+                "question": "Team?",
+                "choices": ["billing", "technical"],
+                "target": "billing",
+            }
+        )
+    for k_idx, choices in enumerate((["billing", "technical"], ["billing", "tech", "ops", "hr"])):
+        for j in range(85):
+            uid = k_idx * 100 + j
+            multi_k_rows.append(
+                {
+                    "id": f"val-{uid}",
+                    "group_id": f"val-g-{uid}",
+                    "split": "validation",
+                    "family": "objective",
+                    "kind": "choice",
+                    "state": f"billing invoice payment #{uid}",
+                    "question": "Team?",
+                    "choices": choices,
+                    "target": "billing",
+                }
+            )
+    multi_k_dataset = tmp_path / "multi_k_iid.jsonl"
+    multi_k_dataset.write_text("\n".join(json.dumps(r) for r in multi_k_rows), encoding="utf-8")
+    out_multi_k = tmp_path / "certified_multi_k.json"
+    assert (
+        main(
+            [
+                "calibrate",
+                "--model",
+                "demo",
+                "--target-risk",
+                "0.05",
+                "--delta",
+                "0.05",
+                "--iid",
+                "--dataset",
+                str(multi_k_dataset),
+                "--output",
+                str(out_multi_k),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    multi_prof = CalibrationProfile.load(out_multi_k)
+    assert multi_prof.ltt_certificate is not None
+    # 1 pooled family + 2 eligible K families (K=2, K=4) -> family_delta = 0.05 / 3
+    assert multi_prof.ltt_certificate["delta"] == pytest.approx(0.05 / 3)
+    c2 = multi_prof.certified_cutoff(2)
+    c4 = multi_prof.certified_cutoff(4)
+    assert c2 is not None and c2["delta"] == pytest.approx(0.05 / 3)
+    assert c4 is not None and c4["delta"] == pytest.approx(0.05 / 3)
 
 
 def test_package_versions_align(capsys: pytest.CaptureFixture[str]) -> None:

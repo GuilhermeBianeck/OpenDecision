@@ -6,7 +6,8 @@ import pytest
 
 from opendecision import DecisionModel
 from opendecision.backends.catalog import MODEL_SPECS
-from opendecision.calibration import BUNDLED_PROFILES, CalibrationProfile
+from opendecision.backends.deberta import DebertaBackend
+from opendecision.calibration import BUNDLED_PROFILES, CalibrationError, CalibrationProfile
 from opendecision.cli import _profile
 
 
@@ -22,10 +23,14 @@ def _assert_decoupled_guarded_profile(profile: CalibrationProfile) -> None:
         assert val is not None
         assert val["ece_selected"] <= val["ece_baseline"] + 1e-12
     by_count = profile.diagnostics["primitives"]["choice"].get("by_count") or {}
-    for bucket in by_count.values():
+    for k, bucket in by_count.items():
         val = bucket["validation"]
         if val is not None:
             assert val["ece_selected"] <= val["ece_baseline"] + 1e-12
+        if profile.temperatures is not None and k in profile.temperatures:
+            assert bucket["selected_temperature"] == pytest.approx(profile.temperatures[k])
+            if profile.diagnostics["primitives"]["choice"].get("per_count_combined_rejected"):
+                assert bucket["rejected"] is True
     assert profile.ltt_certificate is None
     assert profile.certified_cutoff() is None
     assert profile.empirical_cutoffs is not None
@@ -62,6 +67,10 @@ def test_base_ships_mps_and_cpu_profiles_and_uses_them_by_default():
     cpu_model = DecisionModel("base", device="cpu")
     assert cpu_model.calibration is not None
     assert cpu_model.calibration.temperatures == cpu_profile.temperatures
+    auto_model = DecisionModel("base")
+    assert auto_model.calibration is not None
+    assert auto_model.backend._model is None
+    assert DebertaBackend().precision is None
     assert DecisionModel("base", device="mps", max_length=512).calibration is None
     assert DecisionModel("base", device="mps", calibration=False).calibration is None
 
@@ -93,20 +102,62 @@ def test_saif_ships_a_profile_and_uses_it_by_default():
     assert DecisionModel("saif", calibration=False).calibration is None
 
 
-def test_largha_ships_a_cpu_profile_and_uses_it_by_default():
-    profile = CalibrationProfile.load(BUNDLED_PROFILES / "largha.json")
+def test_largha_ships_profiles_across_devices_without_t2_collapse():
+    cpu_profile = CalibrationProfile.load(BUNDLED_PROFILES / "largha.json")
+    bf16_profile = CalibrationProfile.load(BUNDLED_PROFILES / "largha-bfloat16.json")
     spec = MODEL_SPECS["largha"]
-    assert profile.backend == "largha"
-    assert profile.model == spec["model_id"]
-    assert profile.revision == spec["revision"]
-    assert profile.max_length == 2048
-    assert profile.precision == "float32"
-    _assert_decoupled_guarded_profile(profile)
-    model = DecisionModel("largha", device="cpu")
-    assert model.calibration is not None
-    assert model.calibration.temperatures == profile.temperatures
+    for profile, expected_precision in ((cpu_profile, "float32"), (bf16_profile, "bfloat16")):
+        assert profile.backend == "largha"
+        assert profile.model == spec["model_id"]
+        assert profile.revision == spec["revision"]
+        assert profile.max_length == 2048
+        assert profile.precision == expected_precision
+        assert profile.temperature_for(2) == pytest.approx(1.0)
+        assert profile.transform([4.0, -4.0])[0] > 0.999
+        _assert_decoupled_guarded_profile(profile)
+    for dev, expected_prec in (("cpu", "float32"), ("mps", "bfloat16"), ("cuda", "bfloat16")):
+        model = DecisionModel("largha", device=dev)
+        assert model.calibration is not None
+        assert model.calibration.precision == expected_prec
+        assert model.calibration.temperature_for(2) == pytest.approx(1.0)
+    auto_largha = DecisionModel("largha")
+    assert auto_largha.calibration is not None
+    assert auto_largha.backend._model is None
     assert DecisionModel("largha", device="cpu", max_length=512).calibration is None
     assert DecisionModel("largha", device="cpu", calibration=False).calibration is None
+
+
+def test_bundled_profile_no_torch_fallback_and_decoder_option_guards(monkeypatch):
+    import sys
+
+    # 1. Without torch installed, device="auto" falls back cleanly to float32 bundled profile offline.
+    monkeypatch.setitem(sys.modules, "torch", None)
+    base_no_torch = DecisionModel("base")
+    assert base_no_torch.calibration is not None
+    assert base_no_torch.calibration.precision == "float32"
+    assert base_no_torch.backend._model is None
+
+    # If backend.precision resolves to bfloat16 on first load, _refresh_bundled_calibration_if_needed re-binds!
+    base_no_torch.backend.precision = "bfloat16"
+    base_no_torch._refresh_bundled_calibration_if_needed()
+    assert base_no_torch.calibration is not None
+    assert base_no_torch.calibration.precision == "bfloat16"
+
+    # 2. Non-default two_way, prompt_format, or reread_below skips the shipped bundled profile.
+    assert DecisionModel("lightning", two_way=False).calibration is None
+    assert (
+        DecisionModel("lightning", prompt_format="record-question-options-v1").calibration is None
+    )
+    assert DecisionModel("lightning", reread_below=0.80).calibration is None
+
+    # 3. Explicit calibration=... profile rejects mismatched fixed multi-order permutations.
+    lightning_path = BUNDLED_PROFILES / "lightning.json"
+    with pytest.raises(CalibrationError, match="permutations"):
+        DecisionModel("lightning", permutations=2, calibration=lightning_path)
+    assert (
+        DecisionModel("lightning", permutations="auto", calibration=lightning_path).calibration
+        is not None
+    )
 
 
 def test_a_different_context_or_an_explicit_opt_out_runs_uncalibrated():

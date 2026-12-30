@@ -273,7 +273,12 @@ def test_macos_sysctl_and_vm_stat_fallback_paths(monkeypatch):
     assert total_bytes() == 17_179_869_184
 
 
-def test_enough_memory_loads_and_too_little_refuses_with_osi_alternatives():
+def test_enough_memory_loads_and_too_little_refuses_with_osi_alternatives(monkeypatch):
+    monkeypatch.setattr(memory.sys, "platform", "darwin")
+    monkeypatch.setattr(memory.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(memory.platform, "machine", lambda: "arm64")
+    monkeypatch.delenv("OPENDECISION_SKIP_MEMORY_CHECK", raising=False)
+
     spec = MODEL_SPECS["qwen35_4b"]
     check_memory(spec, available=required_bytes(spec) + RESERVE_BYTES)
     with pytest.raises(BackendError) as raised:
@@ -291,6 +296,67 @@ def test_enough_memory_loads_and_too_little_refuses_with_osi_alternatives():
     require_memory(cuda_spec, available=10_000_000_000, device="cuda")
     with pytest.raises(BackendError, match="Not enough free memory to load lightning_torch"):
         require_memory(cuda_spec, available=6_000_000_000, device="cuda")
+
+
+def test_check_memory_auto_probes_cuda_vram_and_filters_mlx_suggestions(monkeypatch):
+    monkeypatch.delenv("OPENDECISION_SKIP_MEMORY_CHECK", raising=False)
+    mlx_names = {
+        name
+        for name, spec in MODEL_SPECS.items()
+        if spec["family"] in {"decoder-mlx", "decision-mlx", "decision-vlm"}
+    }
+
+    # 1. Linux CUDA host with 64 GB host RAM but only 6 GB free VRAM on device="auto":
+    #    must compare against 6 GB CUDA VRAM (not 64 GB host RAM) and never suggest MLX models.
+    monkeypatch.setattr(memory.sys, "platform", "linux")
+    monkeypatch.setattr(memory.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(memory.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(memory, "host_memory_info", lambda: (64_000_000_000, 64_000_000_000))
+    fake_cuda_torch = SimpleNamespace(
+        cuda=SimpleNamespace(
+            is_available=lambda: True,
+            device_count=lambda: 1,
+            mem_get_info=lambda idx=0: (6_000_000_000, 8_000_000_000),
+        )
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_cuda_torch)
+
+    with pytest.raises(BackendError) as cuda_err:
+        check_memory(MODEL_SPECS["lightning_torch"], device="auto")
+    cuda_msg = str(cuda_err.value)
+    assert "6.0 GB is available" in cuda_msg
+    assert "kept free for the rest of the system" not in cuda_msg
+    cuda_fit = {
+        s.strip().rstrip(".") for s in cuda_msg.split("fit now:")[1].split(".")[0].split(",")
+    }
+    assert "saif_torch" in cuda_fit
+    assert not (cuda_fit & mlx_names)
+
+    # 2. Linux CPU host (no CUDA) with 5 GB free RAM: MLX models must still be excluded.
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    monkeypatch.setattr(memory, "_nvidia_driver_present", lambda: False)
+    monkeypatch.setattr(memory, "host_memory_info", lambda: (5_000_000_000, 16_000_000_000))
+    with pytest.raises(BackendError) as linux_cpu_err:
+        check_memory(MODEL_SPECS["lightning_torch"], device="auto")
+    linux_fit = {
+        s.strip().rstrip(".")
+        for s in str(linux_cpu_err.value).split("fit now:")[1].split(".")[0].split(",")
+    }
+    assert linux_fit
+    assert not (linux_fit & mlx_names)
+
+    # 3. Apple Silicon with explicit device="cpu": MLX models do not run on CPU and must be excluded.
+    monkeypatch.setattr(memory.sys, "platform", "darwin")
+    monkeypatch.setattr(memory.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(memory.platform, "machine", lambda: "arm64")
+    with pytest.raises(BackendError) as mac_cpu_err:
+        check_memory(MODEL_SPECS["lightning_torch"], available=5_000_000_000, device="cpu")
+    mac_cpu_fit = {
+        s.strip().rstrip(".")
+        for s in str(mac_cpu_err.value).split("fit now:")[1].split(".")[0].split(",")
+    }
+    assert mac_cpu_fit
+    assert not (mac_cpu_fit & mlx_names)
 
 
 def test_nothing_fits_suggests_closing_applications():

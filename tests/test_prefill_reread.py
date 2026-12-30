@@ -596,3 +596,88 @@ def test_real_pytorch_qwen3_reread_two_way_and_one_way() -> None:
         )
         assert s1.usage.output_tokens == 0
         assert s1.usage.processed_input_tokens > s1.usage.input_tokens
+
+
+def test_pass1_pass2_attention_mode_parity_and_one_way_cached_reread_token_accounting() -> None:
+    from opendecision.schemas import StatementRequest
+
+    # 1) DecisionMLXBackend with two_way=True on multi-statement / mixed shared-prefix batch:
+    # Pass 1 runs in one_way shared-prefix mode (_share_prefix=True), so Pass 2 MUST ALSO run
+    # in one_way mode reusing the cached prefix, and record len(doubled_ids) - shared extra tokens!
+    mlx_b, mlx_calls = _make_tunable_decision_mlx(
+        two_way=True,
+        reread_below=0.90,
+        reread_max_tokens=2000,
+        pass1_probs=(0.60, 0.40),
+        pass2_probs=(0.15, 0.85),
+    )
+    mlx_engine = DecisionModel(backend=mlx_b, calibration=False)
+    stmt_results = mlx_engine.statement_batch(
+        [
+            StatementRequest(
+                state={"invoice": "shared multi-statement record"}, statement="First claim."
+            ),
+            StatementRequest(
+                state={"invoice": "shared multi-statement record"}, statement="Second claim."
+            ),
+        ]
+    )
+    assert len(mlx_calls) == 4  # 2 Pass-1 one_way + 2 Pass-2 one_way
+    assert all(mode == "one_way" for mode, _ in mlx_calls), (
+        "1-way Pass 1 must never mix with 2-way Pass 2"
+    )
+    q0 = mlx_b._question_text("First claim.", ["the statement holds", "it does not"])
+    q1 = mlx_b._question_text("Second claim.", ["the statement holds", "it does not"])
+    state_str = '{"invoice":"shared multi-statement record"}'
+    p0 = mlx_b._prompt_ids(state_str, q0)
+    p1 = mlx_b._prompt_ids(state_str, q1)
+    from opendecision.backends.mlx_decoder import common_prefix_length
+
+    shared = common_prefix_length([p0, p1])
+    assert shared > 0
+    d0 = mlx_b._prompt_ids(state_str, q0, reread=True)
+    assert stmt_results[0].decision.metadata["reread_input_tokens"] == len(d0) - shared
+
+    # 2) PyTorch DecoderBackend one-way cached reread_input_tokens == len(doubled_suffix_ids)
+    # AND two_way=True multi-statement shared-prefix Pass 2 stays one-way:
+    pt_b = fake_backend(
+        two_way=True,
+        prompt_format="cygnet-trimmed-v2",
+        reread_below=0.90,
+        reread_max_tokens=2000,
+    )
+    pt_two_way_calls = 0
+
+    def forbid_two_way(_full_ids: list[int], _count: int | None = None) -> list[float]:
+        nonlocal pt_two_way_calls
+        pt_two_way_calls += 1
+        raise AssertionError("shared-prefix one-way Pass 1 must never invoke two-way Pass 2")
+
+    def ow_uncertain(
+        cache: Any, prefix_length: int, suffix_ids: list[int], count: int = 2
+    ) -> list[float]:
+        assert cache.length == prefix_length
+        decoded = pt_b._tokenizer.decode(suffix_ids)
+        if "Read the same input again before answering:" in decoded:
+            return [math.log(0.10), math.log(0.90)][:count]
+        return [math.log(0.60), math.log(0.40)][:count]
+
+    pt_b._two_way_letter_logprobs = forbid_two_way  # type: ignore[method-assign]
+    pt_b._letter_logprobs = ow_uncertain  # type: ignore[method-assign]
+    pt_engine = DecisionModel(backend=pt_b, calibration=False)
+
+    pt_stmts = pt_engine.statement_batch(
+        [
+            StatementRequest(state="shared long prefix tokens a b c d e", statement="Claim one."),
+            StatementRequest(state="shared long prefix tokens a b c d e", statement="Claim two."),
+        ]
+    )
+    assert pt_two_way_calls == 0
+    assert len(pt_b.prefixes) == 1  # prefix encoded ONCE across both Pass 1 and Pass 2!
+    pref_txt = pt_b._prefix_text("shared long prefix tokens a b c d e")
+    suf_txt = pt_b._question_text("Claim one.", ["the statement holds", "it does not"])
+    doubled_txt = pt_b._doubled_prompt_text(pref_txt, suf_txt)
+    assert doubled_txt.startswith(pref_txt)
+    expected_suffix_tokens = len(pt_b._encode(doubled_txt[len(pref_txt) :]))
+    assert pt_stmts[0].decision.metadata["reread_input_tokens"] == expected_suffix_tokens
+    assert pt_stmts[0].decision.metadata["passes_per_decision"] == 2

@@ -124,10 +124,10 @@
             "cluster_count": 19,
             "cluster_key": "group_id",
             "raw_temperature": 0.7399736410918473,
-            "selected_temperature": 0.7399736410918473,
-            "rejected": false,
-            "fallback": null,
-            "reject_reason": null,
+            "selected_temperature": 1.0,
+            "rejected": true,
+            "fallback": "pooled_choice",
+            "reject_reason": "per_count_combined_ece_regressed",
             "bootstrap": {
               "replicates": 200,
               "temperature_median": 0.7314027669569805,
@@ -138,9 +138,9 @@
             },
             "calibration": {
               "ece_before": 0.04375241722541995,
-              "ece_after": 0.01639465109823908,
+              "ece_after": 0.04375241722541995,
               "nll_before": 0.2125665951888434,
-              "nll_after": 0.19568618304979843
+              "nll_after": 0.2125665951888434
             },
             "validation": {
               "source": "validation_split",
@@ -150,7 +150,7 @@
               "baseline_temperature": 1.0,
               "ece_baseline": 0.028121395392565036,
               "ece_candidate": 0.007930941458754726,
-              "ece_selected": 0.007930941458754726,
+              "ece_selected": 0.028121395392565036,
               "bootstrap_ece_baseline": 0.028045947861243783,
               "bootstrap_ece_candidate": 0.00787785853508259,
               "bootstrap_ece_delta_mean": -0.020168089326161192,
@@ -169,10 +169,10 @@
             "cluster_count": 6,
             "cluster_key": "group_id",
             "raw_temperature": 0.5201172493403328,
-            "selected_temperature": 0.5201172493403328,
-            "rejected": false,
-            "fallback": null,
-            "reject_reason": null,
+            "selected_temperature": 1.0,
+            "rejected": true,
+            "fallback": "pooled_choice",
+            "reject_reason": "per_count_combined_ece_regressed",
             "bootstrap": {
               "replicates": 200,
               "temperature_median": 0.5113576390683061,
@@ -183,9 +183,9 @@
             },
             "calibration": {
               "ece_before": 0.1473726669838174,
-              "ece_after": 0.04168659720448773,
+              "ece_after": 0.1473726669838174,
               "nll_before": 0.4191359764514397,
-              "nll_after": 0.3026151764496264
+              "nll_after": 0.4191359764514397
             },
             "validation": {
               "source": "validation_split",
@@ -195,7 +195,7 @@
               "baseline_temperature": 1.0,
               "ece_baseline": 0.04098545955685021,
               "ece_candidate": 0.001181172833132238,
-              "ece_selected": 0.001181172833132238,
+              "ece_selected": 0.04098545955685021,
               "bootstrap_ece_baseline": 0.04138404653216523,
               "bootstrap_ece_candidate": 0.001255761508685086,
               "bootstrap_ece_delta_mean": -0.04012828502348014,

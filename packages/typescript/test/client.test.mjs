@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {OpenDecision, OpenDecisionHTTPError, OpenDecisionTimeoutError} from "../dist/index.js";
 
@@ -234,4 +235,90 @@ test("serializes named image assets maps across systemone, decisions, and choose
   assert.equal(Object.keys(JSON.parse(calls[0].options.body).assets).length, 8);
   assert.deepEqual(Object.keys(JSON.parse(calls[1].options.body).assets), ["IMG_1", "IMG_2"]);
   assert.equal(JSON.parse(calls[2].options.body).assets.IMG_1.format, "png");
+});
+
+test("serializes truncation, fallback, idk_cutoff, and OpenAIInputAssetBlock contracts", async () => {
+  const calls = [];
+  const client = new OpenDecision({
+    fetch: async (url, options) => {
+      calls.push({url, options});
+      return new Response(JSON.stringify({ok: true}), {status: 200});
+    },
+  });
+  const pngB64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+  await client.choose({
+    state: "Ambiguous ticket",
+    question: "Team?",
+    choices: ["billing", {label: "triage", is_fallback: true}],
+    idk_cutoff: 0.65,
+    truncation: "head_tail",
+  });
+  await client.boolean({state: "Long log", question: "Paid?", truncation: "prefix"});
+  await client.score({
+    state: "Long log",
+    question: "Severity?",
+    levels: ["low", "high"],
+    truncation: "error",
+  });
+  await client.ask({
+    state: "Long log",
+    truncation: "head_tail",
+    questions: {
+      route: {
+        type: "choice",
+        question: "Team?",
+        choices: ["billing", {label: "unknown", is_fallback: true}],
+        idk_cutoff: 0.7,
+      },
+    },
+  });
+  await client.multiLabel({state: "Long log", labels: ["urgent"], truncation: "error"});
+  await client.systemone({
+    state: "Unclear request",
+    model: "lightning",
+    idk_cutoff: 0.6,
+    questions: {
+      route: {
+        type: "choice",
+        instructions: "Pick team",
+        criteria: {billing: "payments", other: "fallback"},
+        fallback: "other",
+        idk_cutoff: 0.75,
+      },
+    },
+  });
+  await client.decisions({
+    model: "lightning_vision",
+    truncation: "head_tail",
+    idk_cutoff: 0.55,
+    assets: {IMG_1: {type: "image", format: "png", data_base64: pngB64}},
+    input: [
+      {type: "input_text", text: "Inspect attachment"},
+      {type: "asset", asset: "IMG_1"},
+    ],
+    questions: [{id: "ok", type: "predicate", statement: "Attachment is legible."}],
+  });
+
+  assert.equal(JSON.parse(calls[0].options.body).choices[1].is_fallback, true);
+  assert.equal(JSON.parse(calls[0].options.body).idk_cutoff, 0.65);
+  assert.equal(JSON.parse(calls[0].options.body).truncation, "head_tail");
+  assert.equal(JSON.parse(calls[1].options.body).truncation, "prefix");
+  assert.equal(JSON.parse(calls[2].options.body).truncation, "error");
+  assert.equal(JSON.parse(calls[3].options.body).questions.route.idk_cutoff, 0.7);
+  assert.equal(JSON.parse(calls[4].options.body).truncation, "error");
+  assert.equal(JSON.parse(calls[5].options.body).idk_cutoff, 0.6);
+  assert.equal(JSON.parse(calls[5].options.body).questions.route.fallback, "other");
+  assert.deepEqual(JSON.parse(calls[6].options.body).input[1], {type: "asset", asset: "IMG_1"});
+
+  const dts = readFileSync(new URL("../dist/index.d.ts", import.meta.url), "utf8");
+  for (const snippet of [
+    'export type TruncationMode = "head_tail" | "prefix" | "error";',
+    "is_fallback?: boolean;",
+    "export interface OpenAIInputAssetBlock",
+    "fallback?: string | null;",
+  ]) {
+    assert.ok(dts.includes(snippet), `missing declaration snippet: ${snippet}`);
+  }
 });

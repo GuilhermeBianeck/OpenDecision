@@ -61,7 +61,11 @@ def _cuda_available() -> bool:
     """Detect active CUDA availability without importing ``torch`` on CPU/Mac hosts."""
     torch_mod = sys.modules.get("torch")
     if torch_mod is None and (
-        os.name == "nt" or Path("/dev/nvidiactl").exists() or Path("/proc/driver/nvidia").exists()
+        os.name == "nt"
+        or Path("/dev/nvidiactl").exists()
+        or Path("/proc/driver/nvidia").exists()
+        or Path("/dev/dxg").exists()
+        or memory._nvidia_driver_present()
     ):
         if importlib.util.find_spec("torch") is not None:
             try:
@@ -93,7 +97,7 @@ def default_model(device: str = "auto") -> str:
         avail = memory.available_memory_bytes("mps")
         for candidate in ("lightning", "saif", "largha"):
             try:
-                memory.check_memory(MODEL_SPECS[candidate], available=avail)
+                memory.check_memory(MODEL_SPECS[candidate], available=avail, device="mps")
                 return candidate
             except BackendError:
                 continue
@@ -123,7 +127,7 @@ def default_model(device: str = "auto") -> str:
 
     avail = memory.available_memory_bytes("cpu")
     try:
-        memory.check_memory(MODEL_SPECS["largha"], available=avail)
+        memory.check_memory(MODEL_SPECS["largha"], available=avail, device="cpu")
         return "largha"
     except BackendError:
         return "tiny"
@@ -149,9 +153,13 @@ def _resolve_name(name: str, device: str = "auto", *, _stacklevel: int = 2) -> s
     if name == "auto":
         return default_model(device)
     resolved = aliases.get(name, name)
-    if resolved == "saif" and (device in {"cuda", "cpu"} or device.startswith("cuda:")):
+    apple = platform.system() == "Darwin" and platform.machine() == "arm64"
+    use_torch_variant = (
+        device in {"cuda", "cpu"} or device.startswith("cuda:") or (not apple and device == "auto")
+    )
+    if resolved == "saif" and use_torch_variant:
         return "saif_torch"
-    if resolved == "lightning" and (device == "cuda" or device.startswith("cuda:")):
+    if resolved == "lightning" and use_torch_variant:
         return "lightning_torch"
     if resolved not in {*MODEL_SPECS, "demo", "onnx"}:
         raise BackendError(
@@ -211,7 +219,6 @@ DECODERS = frozenset(
 def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> DecisionBackend:
     """Construct a lazy backend; auto selects by platform and free memory."""
     from opendecision.backends.decoder import validate_order_options, validate_reread_options
-    from opendecision.backends.vision_mlx import validate_image_reread_below
 
     if name == "auto":
         resolved = default_model(device)
@@ -249,6 +256,8 @@ def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> D
                 k: v for k, v in kwargs.items() if k not in {"reread_below", "reread_max_tokens"}
             }
     if "image_reread_below" in kwargs:
+        from opendecision.backends.vision_mlx import validate_image_reread_below
+
         resolved_img_reread = validate_image_reread_below(kwargs.get("image_reread_below"))
         if resolved_img_reread is not None and resolved != "lightning_vision":
             raise BackendError(
@@ -315,7 +324,7 @@ def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> D
     return constructors[resolved](device=device, **kwargs)
 
 
-def pull_model(name: str, device: str = "cpu") -> dict[str, Any]:
+def pull_model(name: str, device: str = "auto") -> dict[str, Any]:
     """Explicitly download an audited revision, then load and smoke-test it offline.
 
     Files use the standard Hugging Face cache (including HF_HOME/HF_HUB_CACHE).

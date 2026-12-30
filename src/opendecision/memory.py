@@ -31,6 +31,7 @@ PROCESS_OVERHEAD_BYTES = 512 << 20
 # about 1.3 GB per long request and was never returned. 256 MiB keeps reuse
 # for short prompts and holds total memory flat on long ones.
 MLX_CACHE_LIMIT_BYTES = 256 << 20
+MLX_FAMILIES = frozenset({"decoder-mlx", "decision-mlx", "decision-vlm"})
 
 _HOST_SYS_PLATFORM = sys.platform
 
@@ -343,6 +344,12 @@ def check_memory(
     if os.environ.get("OPENDECISION_SKIP_MEMORY_CHECK") == "1":
         return
     is_cuda = device == "cuda" or device.startswith("cuda:")
+    if not is_cuda and device == "auto":
+        vram = cuda_memory_info("auto")
+        if vram is not None:
+            is_cuda = True
+            if available is None:
+                available = vram[0]
     if available is None:
         available = available_memory_bytes(device) if is_cuda else available_bytes()
     if available is None:
@@ -354,10 +361,17 @@ def check_memory(
         return
     from opendecision.backends.catalog import MODEL_SPECS
 
+    allow_mlx = (
+        not is_cuda
+        and device in {"auto", "mps"}
+        and _detect_os() == "Darwin"
+        and platform.machine() == "arm64"
+    )
     smaller = sorted(
         ((_required_vram_bytes(other) if is_cuda else required_bytes(other)), name)
         for name, other in MODEL_SPECS.items()
         if not other.get("deprecated")
+        and (allow_mlx or other.get("family") not in MLX_FAMILIES)
         and ((_required_vram_bytes(other) if is_cuda else required_bytes(other)) + reserve)
         <= available
     )

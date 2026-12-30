@@ -96,7 +96,7 @@ TASKS: dict[str, TaskProfile] = {
         backend="lightning",
         summary="Rating the state on ordered levels.",
         evidence="Ordinal family exact level (216 cases): lightning 0.958 (0.991 within one "
-        "level, 0.106 step error, 80.5 ms p50), saif 0.833 (0.958 within one, 35.8 ms p50), "
+        "level, 0.095 expected step error, 80.5 ms p50), saif 0.833 (0.958 within one, 35.8 ms p50), "
         "qwen35_4b 0.769, smart 0.611 (0.898 within one), decoder 0.509, qwen35 0.481, base "
         "0.421, largha 0.398, multilingual 0.370, tiny 0.361. On CUDA GPUs use lightning_torch "
         "(>=10 GB VRAM) or saif_torch (5-10 GB); on CPU use smart.",
@@ -161,13 +161,13 @@ TASKS: dict[str, TaskProfile] = {
         backend="lightning",
         summary="General labelling of a state into categories.",
         evidence="Objective family (364 rows) and pooled test accuracy (1,158 rows): lightning "
-        "0.956 / 0.9465 (0.0123 calibrated ECE, 208/231 public, 80.5 ms p50, 4.21 GB peak, "
+        "0.956 / 0.9465 (0.0158 calibrated ECE, 208/231 public, 80.5 ms p50, 4.21 GB peak, "
         "1.14% opinion flip), saif 0.901 / 0.9041 (189/231 public, 35.8 ms p50, 2.31 GB peak, "
         "7.39% opinion flip), qwen35_4b 0.854 / 0.853, qwen35 0.813 / 0.799, decoder 0.618 / "
         "0.608, multilingual 0.582 / 0.509, base 0.569 / 0.675, smart 0.538 / 0.617, largha "
         "0.489 / 0.470 (126/231 public, 91.7% easy tier, 25.1 ms PyTorch CPU / 22.6 ms ONNX "
         "CPU, 1.37 GB RSS, 0.0% order flips), tiny 0.346 / 0.571; for image states on Apple "
-        "silicon use lightning_vision (4.02 GB peak).",
+        "silicon use lightning_vision (4.08 GB peak).",
         runners_up=("saif", "lightning_torch", "saif_torch", "largha", "base"),
         portable="largha",
     ),

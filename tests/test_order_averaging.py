@@ -645,3 +645,201 @@ def test_auto_fast_path_low_margin_symmetry_and_systemone_usage():
     assert auto_s1.answers["route"].choice == "technical"
     assert auto_s1.usage.processed_input_tokens > auto_s1.usage.input_tokens
     assert auto_s1.usage.output_tokens == 0
+
+
+def _make_order_and_reread_backends(
+    *,
+    permutations: int | str,
+    order_cutoff: float = 0.35,
+    reread_below: float = 0.90,
+    two_way: bool = True,
+    pass1_intrinsic: dict[str, float],
+    pass2_intrinsic: dict[str, float],
+    slot0_bias: float = 0.35,
+) -> tuple[DecisionMLXBackend, DecoderBackend]:
+    """Build paired MLX and PyTorch decoder stand-ins with identical slot-0 bias & reread logits."""
+    mlx_b = create_backend(
+        "lightning",
+        two_way=two_way,
+        permutations=permutations,
+        order_cutoff=order_cutoff,
+        reread_below=reread_below,
+        reread_max_tokens=2000,
+    )
+    assert isinstance(mlx_b, DecisionMLXBackend)
+    tok = _WordTokenizer()
+    vocab_size = max(tok.vocab.values()) + 256
+    mlx_b._tokenizer = tok
+    mlx_b._letter_ids = [tok.vocab[label] for label in mlx_b.labels]
+    mlx_b._mx = _ToyMX()
+    mlx_b._lm = SimpleNamespace(model=SimpleNamespace(layers=[]))
+    mlx_b._make_cache = lambda _lm: [SimpleNamespace(state=(), prefix_ids=[])]
+    mlx_b._model = mlx_b._lm
+
+    def _record_prefill(ids: list[int], cache: Any) -> None:
+        cache[0].prefix_ids = list(ids)
+
+    mlx_b._prefill = _record_prefill  # type: ignore[method-assign]
+
+    def _shown_options(decoded: str) -> list[str]:
+        block = decoded.rsplit("Read the same input again before answering:", 1)[-1]
+        return [
+            ln.strip().split(". ", 1)[1].strip()
+            for ln in block.splitlines()
+            if any(ln.strip().startswith(f"{lbl}. ") for lbl in ("A", "B", "C", "D"))
+        ]
+
+    def _mlx_logits(ids: list[int], cache: Any = None) -> _ToyVector:
+        prefix = list(getattr(cache[0], "prefix_ids", [])) if cache else []
+        decoded = tok.decode(prefix + list(ids))
+        is_reread = "Read the same input again before answering:" in decoded
+        table = pass2_intrinsic if is_reread else pass1_intrinsic
+        shown = _shown_options(decoded)
+        vals = [-30.0] * vocab_size
+        for pos, opt_name in enumerate(shown):
+            vals[mlx_b._letter_ids[pos]] = table.get(opt_name, -1.0) + (
+                slot0_bias if pos == 0 else 0.0
+            )
+        return _ToyVector(vals)
+
+    mlx_b._two_way_last_logits = lambda ids: _mlx_logits(ids)  # type: ignore[method-assign]
+    mlx_b._last_logits = lambda ids, cache=None: _mlx_logits(ids, cache)  # type: ignore[method-assign]
+
+    pt_b = fake_backend(
+        two_way=two_way,
+        prompt_format="cygnet-trimmed-v2",
+        permutations=permutations,
+        order_cutoff=order_cutoff,
+        reread_below=reread_below,
+        reread_max_tokens=2000,
+    )
+
+    def _pt_scores(decoded: str, count: int | None = None) -> list[float]:
+        is_reread = "Read the same input again before answering:" in decoded
+        table = pass2_intrinsic if is_reread else pass1_intrinsic
+        block = decoded.rsplit("Read the same input again before answering:", 1)[-1]
+        shown = [
+            ln.strip().split(". ", 1)[1].strip()
+            for ln in block.split(" \n ")
+            if any(ln.strip().startswith(f"{lbl}. ") for lbl in ("A", "B", "C", "D"))
+        ]
+        scores = [
+            table.get(opt_name, -1.0) + (slot0_bias if pos == 0 else 0.0)
+            for pos, opt_name in enumerate(shown)
+        ]
+        return scores[:count] if count is not None else scores
+
+    pt_b._two_way_letter_logprobs = lambda full_ids, count=None: _pt_scores(  # type: ignore[method-assign]
+        pt_b._tokenizer.decode(full_ids), count
+    )
+    pt_b._letter_logprobs = lambda cache, prefix_len, suf_ids, count=None: (  # type: ignore[method-assign]
+        _pt_scores(pt_b._tokenizer.decode(suf_ids), count)
+    )
+    return mlx_b, pt_b
+
+
+@pytest.mark.parametrize("two_way", [True, False])
+def test_orthogonal_auto_and_fixed_permutations_compose_symmetrically_with_reread(
+    two_way: bool,
+) -> None:
+    # 1) permutations="auto" + reread_below=0.90 when Pass 1 triggers auto-reversal (orders=2)
+    #    AND order-averaged probs_after_order remain uncertain (< 0.90):
+    #    Must run doubled [identity, reversal], yield passes_per_decision=4 (never overwritten to 2!),
+    #    orders_evaluated=2, and produce exact symmetric probabilities for [A, B] vs [B, A]!
+    mlx_auto, pt_auto = _make_order_and_reread_backends(
+        permutations="auto",
+        order_cutoff=0.35,
+        reread_below=0.90,
+        two_way=two_way,
+        pass1_intrinsic={"billing": 0.25, "technical": 0.0},
+        pass2_intrinsic={"billing": 0.0, "technical": 2.20},
+        slot0_bias=0.30,
+    )
+    for backend in (mlx_auto, pt_auto):
+        engine = DecisionModel(backend=backend, calibration=False)
+        res_ab = engine.choose(
+            state={"ticket": "ambiguous duplicate charge"},
+            question="Which team?",
+            choices=["billing", "technical"],
+        )
+        res_ba = engine.choose(
+            state={"ticket": "ambiguous duplicate charge"},
+            question="Which team?",
+            choices=["technical", "billing"],
+        )
+        assert res_ab.choice == "technical"
+        assert res_ba.choice == "technical"
+        assert res_ab.metadata["orders_evaluated"] == 2
+        assert res_ab.metadata["passes_per_decision"] == 4
+        assert res_ba.metadata["orders_evaluated"] == 2
+        assert res_ba.metadata["passes_per_decision"] == 4
+        assert res_ab.metadata["order_averaging_input_tokens"] > 0
+        assert res_ab.metadata["reread_input_tokens"] > 0
+        assert res_ab.probabilities["billing"] == pytest.approx(
+            res_ba.probabilities["billing"], abs=1e-12
+        )
+        assert res_ab.probabilities["technical"] == pytest.approx(
+            res_ba.probabilities["technical"], abs=1e-12
+        )
+
+    # 2) permutations="auto" when margin >= order_cutoff (orders=1) but max(p) < reread_below (0.90):
+    #    Must run 1 doubled identity pass -> orders_evaluated=1, passes_per_decision=2!
+    mlx_hi_margin, pt_hi_margin = _make_order_and_reread_backends(
+        permutations="auto",
+        order_cutoff=0.15,
+        reread_below=0.90,
+        two_way=two_way,
+        pass1_intrinsic={"billing": math.log(0.65), "technical": math.log(0.35)},
+        pass2_intrinsic={"billing": math.log(0.15), "technical": math.log(0.85)},
+        slot0_bias=0.0,
+    )
+    for backend in (mlx_hi_margin, pt_hi_margin):
+        res_hm = DecisionModel(backend=backend, calibration=False).choose(
+            state="ctx", question="Which?", choices=["billing", "technical"]
+        )
+        assert res_hm.metadata["orders_evaluated"] == 1
+        assert res_hm.metadata["passes_per_decision"] == 2
+        assert res_hm.probabilities["billing"] == pytest.approx(0.40)
+        assert res_hm.probabilities["technical"] == pytest.approx(0.60)
+
+    # 3) Fixed permutations=3 + reread_below=0.90 across choose() (score_batch) and ask()/systemone() (score_mixed):
+    #    Evaluates P=3 orders in Read 1, sees max(p_1) < 0.90, runs doubled prompt across all P=3 orders ->
+    #    orders_evaluated=3, passes_per_decision=6, symmetric 0.5*(p_1 + p_2)!
+    mlx_p3, pt_p3 = _make_order_and_reread_backends(
+        permutations=3,
+        reread_below=0.90,
+        two_way=two_way,
+        pass1_intrinsic={"alpha": 0.30, "beta": 0.15, "gamma": 0.0},
+        pass2_intrinsic={"alpha": 0.0, "beta": 0.10, "gamma": 2.40},
+        slot0_bias=0.25,
+    )
+    for backend in (mlx_p3, pt_p3):
+        engine = DecisionModel(backend=backend, calibration=False)
+        res_p3 = engine.choose(
+            state={"ticket": "three-way triage"},
+            question="Route?",
+            choices=["alpha", "beta", "gamma"],
+        )
+        assert res_p3.choice == "gamma"
+        assert res_p3.metadata["orders_evaluated"] == 3
+        assert res_p3.metadata["passes_per_decision"] == 6
+        assert res_p3.metadata["order_averaging_input_tokens"] > 0
+        assert res_p3.metadata["reread_input_tokens"] > 0
+
+        ask_out = engine.ask(
+            state={"ticket": "three-way triage"},
+            questions={
+                "route": {
+                    "type": "choice",
+                    "question": "Route?",
+                    "choices": ["alpha", "beta", "gamma"],
+                },
+                "paid": {"type": "boolean", "statement": "Invoice is paid."},
+                "sev": {"type": "score", "question": "Severity?", "levels": ["alpha", "gamma"]},
+            },
+        )
+        assert ask_out["route"].choice == "gamma"
+        assert ask_out["route"].metadata["orders_evaluated"] == 3
+        assert ask_out["route"].metadata["passes_per_decision"] == 6
+        assert ask_out["route"].probabilities == pytest.approx(res_p3.probabilities)
+        assert ask_out["sev"].decision.metadata["passes_per_decision"] == 1

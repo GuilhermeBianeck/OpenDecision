@@ -325,3 +325,117 @@ def test_remote_thresholds_apply_to_self_reported_distribution(monkeypatch):
     assert result.model == "gemini-fixture"
     assert result.metadata["remote_state_transmitted"] is True
     model.close()
+
+
+def test_remote_renormalizes_within_1e5_tolerance_without_validation_error(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-placeholder")
+    # 0.33333 * 3 = 0.99999 (within 1e-5 provider check, previously failed DecisionResult 1e-6 check)
+    response = {
+        "candidates": [
+            {"content": {"parts": [{"text": '{"probabilities": [0.33333, 0.33333, 0.33333]}'}]}}
+        ],
+        "modelVersion": "gemini-fixture",
+    }
+    model = RemoteDecisionModel(
+        "gemini", transport=httpx.MockTransport(lambda _req: httpx.Response(200, json=response))
+    )
+    try:
+        res = model.choose(state="context", question="Pick?", choices=["a", "b", "c"])
+        assert sum(res.probabilities.values()) == pytest.approx(1.0, abs=1e-12)
+        assert res.choice == "a"
+    finally:
+        model.close()
+
+
+def test_empirical_cutoffs_with_fallback_option_uses_domain_k_and_preserves_ovr_auroc():
+    from test_core import FixedBackend
+
+    from opendecision import CalibrationProfile
+
+    profile = CalibrationProfile(
+        temperature=1.0,
+        temperatures={"2": 1.0, "4": 1.0},
+        statement_temperature=1.0,
+        score_temperature=1.0,
+        backend="fixture",
+        model="fixture-v1",
+        revision="abc123",
+        template="default",
+        max_length=512,
+        precision="float32",
+        sample_count=50,
+        choice_count_min=2,
+        choice_count_max=4,
+        nll_before=0.5,
+        nll_after=0.5,
+        empirical_cutoffs={
+            "2": {
+                "certified": False,
+                "sample_count": 40,
+                "abstain_threshold": 0.80,
+                "margin_threshold": 0.40,
+                "selective_error": 0.02,
+                "coverage": 0.90,
+            }
+        },
+        created_at="2026-12-30T00:00:00+00:00",
+    )
+
+    class RoutingBackend(FixedBackend):
+        def score_batch(self, requests):
+            out = []
+            for r in requests:
+                if "weak" in r.state_text:
+                    out.append([0.4, 0.0, -2.0][: len(r.choices)])
+                elif "tech" in r.state_text:
+                    out.append([0.0, 4.0, -3.0][: len(r.choices)])
+                else:
+                    out.append([4.0, 0.0, -3.0][: len(r.choices)])
+            return out
+
+    cases = [
+        BenchmarkCase(
+            id="c-bill",
+            family="objective",
+            group_id="g1",
+            split="test",
+            state="strong billing invoice",
+            question="Team?",
+            choices=["billing", "technical"],
+            target="billing",
+        ),
+        BenchmarkCase(
+            id="c-tech",
+            family="objective",
+            group_id="g2",
+            split="test",
+            state="strong tech bug",
+            question="Team?",
+            choices=["billing", "technical"],
+            target="technical",
+        ),
+        BenchmarkCase(
+            id="c-weak",
+            family="objective",
+            group_id="g3",
+            split="test",
+            state="weak signal",
+            question="Team?",
+            choices=["billing", "technical"],
+            target="billing",
+        ),
+    ]
+    report = run_benchmark(
+        DecisionModel(backend=RoutingBackend(), calibration=profile),
+        cases,
+        fallback_option="I don't know",
+        use_empirical_cutoffs=True,
+    )
+    # Pre-fallback K=2 cutoff (0.80) applied even though request had 3 options with fallback appended!
+    by_id = {r["id"]: r for r in report["predictions"]}
+    assert by_id["c-weak"]["abstained"] is True
+    assert by_id["c-bill"]["choice"] == "billing"
+    assert by_id["c-tech"]["choice"] == "technical"
+    # 0-target-support fallback_choice ("I don't know") does not poison OvR AUROC to None!
+    auc_group = report["objective"]["auroc_by_choice_vocabulary"][0]
+    assert auc_group["macro_ovr_auroc"] == pytest.approx(1.0)

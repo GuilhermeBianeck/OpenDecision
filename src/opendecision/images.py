@@ -40,7 +40,11 @@ _BASE64_HEADS = ("iVBORw0KGgo", "/9j/", "R0lGOD", "UklGR")
 _PART_TYPES = ("image_url", "image", "input_image")
 _ASSET_PART_TYPES = ("asset", "image_asset")
 _ASSET_URI = re.compile(r"^\s*asset:(?://)?([^\s]*)\s*$", re.I)
-_DANGLING_ASSET_TOKEN = re.compile(r"\basset:(?://)?([A-Za-z0-9_.-]+)", re.I)
+_DANGLING_ASSET_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_])asset:(?://)?([A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*)",
+    re.I,
+)
+_RESERVED_ASSET_KEY = re.compile(r"image\s+\d+", re.I)
 _ASSET_ALLOWED_KEYS = frozenset({"type", "format", "data_base64", "data", "url"})
 _ASSET_PAYLOAD_KEYS = ("data_base64", "data", "url")
 
@@ -141,6 +145,21 @@ def _is_inline_image_string(text: str) -> bool:
     )
 
 
+def _part_payload(value: Mapping[str, Any]) -> Any:
+    kind = value.get("type")
+    if kind == "input_image":
+        inner = value.get("image_url", value.get("image", value.get("url")))
+    elif kind == "image":
+        inner = value.get("image", value.get("image_url", value.get("url")))
+    elif kind == "image_url":
+        inner = value.get("image_url", value.get("url"))
+    else:
+        return None
+    if isinstance(inner, Mapping):
+        inner = inner.get("url", inner.get("data"))
+    return inner
+
+
 def _from_part(value: dict[str, Any], explicit: bool) -> str | None:
     """An image part object as a data URI; None when the object is not one."""
     kind = value.get("type")
@@ -150,9 +169,7 @@ def _from_part(value: dict[str, Any], explicit: bool) -> str | None:
         return _from_string(value["data"], True)
     if kind not in _PART_TYPES:
         return None
-    inner = value.get(kind) if kind != "input_image" else value.get("image_url", value.get("image"))
-    if isinstance(inner, dict):
-        inner = inner.get("url", inner.get("data"))
+    inner = _part_payload(value)
     if not isinstance(inner, str):
         if explicit:
             raise ValueError(f"an image part of type {kind!r} has no url or data")
@@ -186,6 +203,12 @@ def resolve_assets(assets: Any) -> dict[str, str]:
     for ref, entry in assets.items():
         if not isinstance(ref, str) or not ref.strip():
             raise ValueError("asset reference keys must be non-empty strings")
+        if _RESERVED_ASSET_KEY.fullmatch(ref.strip()):
+            raise ValueError(f"asset key {ref!r} is reserved for [image N] placeholders")
+        if any(ch.isspace() for ch in ref):
+            raise ValueError(f"asset key {ref!r} must not contain whitespace")
+        if hasattr(entry, "model_dump"):
+            entry = entry.model_dump(exclude_none=True)
         if not isinstance(entry, Mapping) or entry.get("type") != "image":
             raise ValueError(f"asset {ref!r} must be an object with type 'image'")
         unknown = set(entry) - _ASSET_ALLOWED_KEYS
@@ -252,12 +275,17 @@ class AssetBinder:
         self.has_assets_field = has_assets_field
         if self.resolved:
             ordered = sorted(self.resolved, key=len, reverse=True)
-            patterns: list[str] = []
+            patterns: list[str] = [r"(?P<_keep>\[image [1-9]\d*\])"]
             for idx, ref in enumerate(ordered):
                 esc = re.escape(ref)
-                patterns.append(
-                    f"(?P<r{idx}>\\{{\\{{\\s*{esc}\\s*\\}}\\}}|\\[{esc}\\]|asset:(?://)?{esc}|{esc})"
-                )
+                branches = [
+                    rf"\{{\{{\s*{esc}\s*\}}\}}",
+                    rf"\[{esc}\]",
+                    rf"(?<![A-Za-z0-9_])asset:(?://)?{esc}(?![A-Za-z0-9_])",
+                ]
+                if not (len(ref) <= 2 and ref.isalpha() and ref.islower()):
+                    branches.append(rf"(?<![A-Za-z0-9_]){esc}(?![A-Za-z0-9_])")
+                patterns.append(f"(?P<r{idx}>{'|'.join(branches)})")
             self._ordered = ordered
             self._pattern: re.Pattern[str] | None = re.compile("|".join(patterns))
         else:
@@ -286,6 +314,8 @@ class AssetBinder:
         return None
 
     def text(self, value: str) -> str:
+        if value in self.resolved:
+            return self.bind_ref(value)
         if _is_inline_image_string(value):
             return value
         out = value
@@ -294,6 +324,8 @@ class AssetBinder:
             def _replace(match: re.Match[str]) -> str:
                 group = match.lastgroup
                 assert group is not None
+                if group == "_keep":
+                    return match.group(0)
                 ref = self._ordered[int(group[1:])]
                 return self.bind_ref(ref)
 
@@ -304,7 +336,9 @@ class AssetBinder:
                 raise ValueError(f"unknown image asset {dangling.group(1)!r}")
         return out
 
-    def walk(self, value: Any) -> Any:
+    def walk(self, value: Any, depth: int = 0) -> Any:
+        if depth > 64 or (isinstance(value, (Mapping, list, tuple)) and depth >= 64):
+            raise ValueError("JSON nesting exceeds 64 levels")
         if isinstance(value, str):
             return self.text(value)
         if isinstance(value, Mapping):
@@ -312,29 +346,30 @@ class AssetBinder:
             if kind in _ASSET_PART_TYPES:
                 return self.bind_ref(_asset_key_from_part(value))
             if kind in _PART_TYPES:
-                inner = (
-                    value.get(kind)
-                    if kind != "input_image"
-                    else value.get("image_url", value.get("image"))
-                )
-                if isinstance(inner, Mapping):
-                    inner = inner.get("url", inner.get("data"))
+                inner = _part_payload(value)
                 if isinstance(inner, str):
                     bound = self.resolve_explicit_image_ref(inner)
                     if bound is not None:
                         return bound
                 return dict(value)
-            return {k: self.walk(v) for k, v in value.items()}
+            return {k: self.walk(v, depth + 1) for k, v in value.items()}
         if isinstance(value, list):
-            return [self.walk(item) for item in value]
+            return [self.walk(item, depth + 1) for item in value]
         if isinstance(value, tuple):
-            return tuple(self.walk(item) for item in value)
+            return tuple(self.walk(item, depth + 1) for item in value)
         return value
 
     def walk_choice_item(self, item: Any) -> Any:
         """Resolve asset placeholders inside choice descriptions without mutating option IDs."""
         if isinstance(item, str):
-            return self.text(item)
+            if not item.strip():
+                return item
+            bound = self.text(item)
+            if bound == item:
+                return item
+            from opendecision.schemas import ChoiceOption
+
+            return ChoiceOption(label=item, description=bound)
         if hasattr(item, "model_copy") and hasattr(item, "label"):
             updates: dict[str, Any] = {}
             for field in ("description", "not_for", "examples"):
@@ -403,7 +438,9 @@ def prepare_initial_images(images: Any, binder: AssetBinder | None = None) -> li
     return out
 
 
-def _lift(value: Any, found: list[str]) -> Any:
+def _lift(value: Any, found: list[str], depth: int = 0) -> Any:
+    if depth > 64 or (isinstance(value, (dict, list)) and depth >= 64):
+        raise ValueError("JSON nesting exceeds 64 levels")
     if isinstance(value, str):
         uri = _from_string(value, False)
         if uri is None:
@@ -415,9 +452,9 @@ def _lift(value: Any, found: list[str]) -> Any:
         if uri is not None:
             found.append(uri)
             return f"[image {len(found)}]"
-        return {key: _lift(item, found) for key, item in value.items()}
+        return {key: _lift(item, found, depth + 1) for key, item in value.items()}
     if isinstance(value, list):
-        return [_lift(item, found) for item in value]
+        return [_lift(item, found, depth + 1) for item in value]
     return value
 
 

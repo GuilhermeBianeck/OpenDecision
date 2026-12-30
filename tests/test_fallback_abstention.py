@@ -21,7 +21,7 @@ from opendecision.benchmark import BenchmarkCase, run_benchmark
 from opendecision.cli import main as cli_main
 from opendecision.confidence import softmax
 from opendecision.external import RemoteDecisionModel
-from opendecision.schemas import WideDecisionRequest
+from opendecision.schemas import WideDecisionRequest, evaluate_fallback
 
 
 def _make_profile() -> CalibrationProfile:
@@ -125,11 +125,10 @@ def test_explicit_is_fallback_renormalizes_non_fallback_and_triggers_below_idk_c
     [
         ("I don't know", "I don't know"),
         ("IDK!", "IDK!"),
-        ("unknown", "unknown"),
-        ("Cannot determine.", "Cannot determine."),
+        ("not sure", "not sure"),
+        ("no idea", "no idea"),
         ("insufficient_information", "insufficient_information"),
         ("not enough information", "not enough information"),
-        ("undetermined", "undetermined"),
         ("unsure", "unsure"),
         ("abstain", "abstain"),
         (ChoiceOption(label="x", description="I don't know"), "x"),
@@ -157,6 +156,34 @@ def test_canonical_fallback_label_detection_is_opt_in_with_idk_cutoff(
     )
 
 
+@pytest.mark.parametrize(
+    "domain_label",
+    ["unknown", "Cannot determine.", "cannot be determined", "undetermined", "cannot tell"],
+)
+def test_domain_labels_are_not_canonical_fallbacks_without_explicit_is_fallback(domain_label):
+    model = DecisionModel(backend=FixedBackend([1.05, 1.0, -1.0]))
+    res = model.choose(
+        state="s",
+        question="Classification?",
+        choices=["entailed", "contradicted", domain_label],
+        idk_cutoff=0.90,
+    )
+    assert res.choice == "entailed"
+    assert res.metadata["fallback_choice"] is None
+    assert res.metadata["fallback_triggered"] is False
+
+    # Explicit is_fallback=True still works for any label including "unknown".
+    explicit = model.choose(
+        state="s",
+        question="Classification?",
+        choices=["entailed", "contradicted", ChoiceOption(label=domain_label, is_fallback=True)],
+        idk_cutoff=0.90,
+    )
+    assert explicit.choice == domain_label
+    assert explicit.metadata["fallback_triggered"] is True
+    assert explicit.metadata["fallback_source"] == "explicit"
+
+
 def test_explicit_is_fallback_overrides_canonical_and_multiple_canonical_labels_do_not_guess():
     model = DecisionModel(backend=FixedBackend([1.05, 1.0, -0.5]))
 
@@ -164,7 +191,7 @@ def test_explicit_is_fallback_overrides_canonical_and_multiple_canonical_labels_
     ambiguous_canonicals = model.choose(
         state="s",
         question="q",
-        choices=["option_a", "unknown", "unsure"],
+        choices=["option_a", "idk", "unsure"],
         idk_cutoff=0.90,
     )
     assert ambiguous_canonicals.choice == "option_a"
@@ -177,7 +204,7 @@ def test_explicit_is_fallback_overrides_canonical_and_multiple_canonical_labels_
         question="q",
         choices=[
             "option_a",
-            "unknown",
+            "unsure",
             ChoiceOption(label="explicit_idk", is_fallback=True),
         ],
         idk_cutoff=0.90,
@@ -185,6 +212,60 @@ def test_explicit_is_fallback_overrides_canonical_and_multiple_canonical_labels_
     assert explicit_wins.choice == "explicit_idk"
     assert explicit_wins.metadata["fallback_choice"] == "explicit_idk"
     assert explicit_wins.metadata["fallback_source"] == "explicit"
+
+
+def test_evaluate_fallback_k2_single_real_underflow_and_high_p_idk_monotonicity():
+    # 1. K=2 (1 real option + 1 fallback option): top_non_fallback_probability is real_mass, never 1.0.
+    k2_choices = ["approve", ChoiceOption(label="idk", is_fallback=True)]
+    k2_scores = [0.6, 0.0]  # softmax ~ [0.6457, 0.3543]
+    p_real = softmax(k2_scores)[0]
+    k2_model = DecisionModel(backend=FixedBackend(k2_scores))
+
+    k2_trig = k2_model.choose(state="s", question="q", choices=k2_choices, idk_cutoff=0.80)
+    assert k2_trig.choice == "idk"
+    assert k2_trig.metadata["fallback_triggered"] is True
+    assert k2_trig.metadata["non_fallback_probabilities"] == {"approve": pytest.approx(p_real)}
+    assert k2_trig.metadata["top_non_fallback_probability"] == pytest.approx(p_real)
+
+    k2_commit = k2_model.choose(state="s", question="q", choices=k2_choices, idk_cutoff=0.60)
+    assert k2_commit.choice == "approve"
+    assert k2_commit.metadata["fallback_triggered"] is False
+
+    # 2. Zero real mass and subnormal underflow [7e-218, 3e-222, 1.0(idk)] must trigger fallback.
+    for underflow_probs in ([0.0, 0.0, 1.0], [7e-218, 3e-222, 1.0]):
+        fb_meta = evaluate_fallback(
+            ["a", "b", ChoiceOption(label="idk", is_fallback=True)],
+            ["a", "b", "idk"],
+            underflow_probs,
+            0.80,
+        )
+        assert fb_meta["fallback_triggered"] is True
+        assert fb_meta["top_non_fallback_probability"] == 0.0
+        assert math.fsum(fb_meta["non_fallback_probabilities"].values()) == pytest.approx(1.0)
+
+    # 3. High-p(idk) [0.49, 0.03, 0.48] leak: conditional rn[0]=0.942 >= 0.80, but real_mass=0.52 < 0.80.
+    leak_meta = evaluate_fallback(
+        ["a", "b", ChoiceOption(label="idk", is_fallback=True)],
+        ["a", "b", "idk"],
+        [0.49, 0.03, 0.48],
+        0.80,
+    )
+    assert leak_meta["fallback_triggered"] is True
+
+    # Monotonicity in p(idk) at fixed real-option relative odds (94:6) and abstain_threshold interaction.
+    leak_scores = [math.log(0.49), math.log(0.03), math.log(0.48)]
+    leak_model = DecisionModel(backend=FixedBackend(leak_scores))
+    for abstain_tau in (None, 0.50, 0.60, 0.90):
+        res = leak_model.choose(
+            state="s",
+            question="q",
+            choices=["a", "b", ChoiceOption(label="idk", is_fallback=True)],
+            idk_cutoff=0.80,
+            abstain_threshold=abstain_tau,
+        )
+        assert res.choice == "idk"
+        assert res.abstained is False
+        assert res.metadata["fallback_triggered"] is True
 
 
 def test_consistent_result_allows_only_triggered_declared_fallback_to_be_non_argmax():

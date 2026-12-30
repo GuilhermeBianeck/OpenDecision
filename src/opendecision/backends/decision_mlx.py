@@ -58,6 +58,7 @@ from opendecision.backends.decoder import (
     DEFAULT_ORDER_CUTOFF,
     DEFAULT_REREAD_MAX_TOKENS,
     HEADER_READ_AGAIN,
+    SAIF_WIDE_LABELS,
     WIDE_LABELS,
     OrderAveraging,
     decision_candidate_texts,
@@ -78,12 +79,14 @@ __all__ = [
     "NO_UNKNOWN",
     "PREFILL",
     "PROMPT_FORMATS",
+    "SAIF_WIDE_LABELS",
     "STATEMENT_OPTIONS",
     "STATEMENT_OPTIONS_SAIF_V1",
     "STATEMENT_OPTIONS_V2",
     "SYSTEM",
     "SYSTEM_SAIF_V1",
     "SYSTEM_V2",
+    "WIDE_LABELS",
 ]
 
 # Unlike a general 2B model, this checkpoint uses long states: on the public
@@ -120,7 +123,7 @@ class DecisionPrompt:
             lines.extend(["", ASK_SAIF_V1])
             return "\n".join(lines)
         if self.prompt_format == "cygnet-trimmed-v2":
-            lines = [question.rstrip(), ""]
+            lines = [question.strip(), ""]
             lines.extend(f"{pool[i]}. {option}" for i, option in enumerate(options))
             lines.extend(["", ASK_V2])
             return "\n".join(lines)
@@ -156,7 +159,7 @@ class DecisionPrompt:
                 f"<|im_start|>assistant\n<think>\n\n</think>\n\n{PREFILL}"
             )
         if prompt_format == "cygnet-trimmed-v2":
-            user = f"{state.rstrip()}\n\n{question}".strip()
+            user = f"{state.strip()}\n\n{question}".strip()
             if reread:
                 user = f"{user}{HEADER_READ_AGAIN}{user}"
             return (
@@ -224,6 +227,7 @@ class DecisionPrompt:
                     self._active_reread_eligible = None
                     self._active_truncation = None
                     self._share_prefix = False
+                    self._clear_group_runtime_state()
                 group_was_truncated = self._group_truncated
                 group_passes = list(self._group_passes)
                 group_reread_tokens = list(self._group_reread_tokens)

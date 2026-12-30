@@ -2,7 +2,7 @@
 
 from typing import Any
 
-VERIFIED_DATE = "2026-09-18"
+VERIFIED_DATE = "2026-12-30"
 
 MODEL_SPECS: dict[str, dict[str, Any]] = {
     "tiny": {
@@ -222,13 +222,15 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "license": "Apache-2.0",
         "parameters": 4_000_000_000,
         "weights_bytes": 3_034_301_568,
-        # Peak measured scoring four questions per image on the image probe.
-        "memory_bytes": 4_020_000_000,
+        # 4.08 GB peak across < 0.80 3.28 MP adaptive re-reads and 8-image assets requests
+        # in benchmarks/reports/vision/receipt_ui_probe.json (4,080,977,365 bytes).
+        "memory_bytes": 4_081_000_000,
         "context_limit": 16384,
         "prompt_format": "cygnet-trimmed-v2",
         "image_reread_below": 0.80,
         "description": (
-            "lightning with its vision tower, through mlx-vlm: images in the state; experimental."
+            "lightning with its vision tower through mlx-vlm: up to 8 images via images or "
+            "assets maps, with < 0.80 3.28 MP adaptive re-read; experimental."
         ),
     },
     "multilingual": {

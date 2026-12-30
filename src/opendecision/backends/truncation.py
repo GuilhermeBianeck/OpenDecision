@@ -54,6 +54,8 @@ def slice_state_text(
     escape_fn: Callable[[str], str],
 ) -> str:
     """Decode a truncated ``prefix`` or ``head_tail`` slice and re-escape control tokens."""
+    if budget >= len(state_ids):
+        return escape_fn(decode_token_ids(tokenizer, state_ids))
     if mode == "prefix" or budget <= 1 or len(state_ids) <= 1:
         return escape_fn(decode_token_ids(tokenizer, state_ids[: max(0, budget)]))
     head_count = budget // 2

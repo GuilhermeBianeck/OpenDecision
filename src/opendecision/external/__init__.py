@@ -134,21 +134,24 @@ class RemoteDecisionModel:
             payload = response.json()
             parts = payload["candidates"][0]["content"]["parts"]
             answer = json.loads("".join(part.get("text", "") for part in parts))
-            probabilities = dict(zip(choices, answer["probabilities"], strict=True))
+            raw_probs = dict(zip(choices, answer["probabilities"], strict=True))
             actual_model = payload.get("modelVersion", self.model_id)
-            if (
-                set(probabilities) != set(choices)
-                or any(
-                    isinstance(p, bool)
-                    or not isinstance(p, (float, int))
-                    or not math.isfinite(p)
-                    or p < 0
-                    or p > 1
-                    for p in probabilities.values()
-                )
-                or not math.isclose(sum(probabilities.values()), 1, abs_tol=1e-5)
+            if set(raw_probs) != set(choices) or any(
+                isinstance(p, bool)
+                or not isinstance(p, (float, int))
+                or not math.isfinite(p)
+                or p < 0
+                or p > 1
+                for p in raw_probs.values()
             ):
                 raise ValueError("Invalid probability distribution")
+            total = math.fsum(float(p) for p in raw_probs.values())
+            if total <= 0.0 or not math.isclose(total, 1.0, abs_tol=1e-5):
+                raise ValueError("Invalid probability distribution")
+            probabilities = {k: min(1.0, max(0.0, float(p) / total)) for k, p in raw_probs.items()}
+            norm_total = math.fsum(probabilities.values())
+            if norm_total > 0.0 and not math.isclose(norm_total, 1.0, abs_tol=1e-12):
+                probabilities = {k: v / norm_total for k, v in probabilities.items()}
         except (KeyError, TypeError, ValueError, IndexError) as error:
             raise ExternalProviderError(
                 f"{self.name} returned an invalid finite-choice response"

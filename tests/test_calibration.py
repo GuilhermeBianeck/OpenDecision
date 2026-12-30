@@ -688,3 +688,128 @@ def test_empirical_per_k_validation_cutoffs_prevent_cross_k_margin_collapse():
     # Unseen K=7 returns None by default (no silent cross-K margin collapse), unless fallback_pooled=True.
     assert profile.empirical_cutoff(7) is None
     assert profile.empirical_cutoff(7, fallback_pooled=True) == cpool
+
+
+def test_ltt_huge_n_zero_error_stability_infeasible_bounds_and_certificate_validation():
+    from opendecision.calibration import (
+        MAX_FEASIBLE_LTT_SAMPLES,
+        binomial_pvalue,
+        fit_ltt_cutoff,
+        ltt_min_accepted_samples,
+    )
+
+    # 1. binomial_pvalue(0, huge_trials, alpha) never calls math.lgamma(trials + 1) -> no OverflowError!
+    assert binomial_pvalue(0, 10**18, 0.05) == 0.0
+    assert binomial_pvalue(0, 10**305, 0.05) == 0.0
+
+    # 2. ltt_min_accepted_samples rejects infeasible tiny alpha (> 10**12 samples) immediately.
+    with pytest.raises(CalibrationError, match="Infeasible LTT"):
+        ltt_min_accepted_samples(1e-20, 0.05)
+    with pytest.raises(CalibrationError, match="Infeasible LTT"):
+        ltt_min_accepted_samples(1e-320, 0.05)
+    assert ltt_min_accepted_samples(1e-6, 0.05) <= MAX_FEASIBLE_LTT_SAMPLES
+
+    # 3. _validate_ltt_certificate_dict catches CalibrationError -> Pydantic ValidationError,
+    # verifies exact p_value & threshold equality, forbids recursive by_choice_count,
+    # and routes primitive="choice" vs primitive="statement".
+    rows_65 = [_logit_row_for_prob(0.94) for _ in range(65)]
+    valid_cert = fit_ltt_cutoff(rows_65, [0] * 65, target_risk=0.05, delta=0.05, iid=True)
+    base_dump = fit().model_dump()
+
+    # Valid choice certificate + valid 1-level by_choice_count
+    valid_with_sub = {**valid_cert, "by_choice_count": {"2": dict(valid_cert)}}
+    prof_choice = CalibrationProfile.model_validate(
+        {**base_dump, "ltt_certificate": valid_with_sub}
+    )
+    assert prof_choice.certified_cutoff(2) is not None
+    assert prof_choice.certified_cutoff(primitive="statement") is None
+
+    # Valid statement certificate separates cleanly from choice
+    stmt_cert = fit_ltt_cutoff(
+        rows_65, [0] * 65, target_risk=0.05, delta=0.05, iid=True, primitive="statement"
+    )
+    prof_stmt = CalibrationProfile.model_validate({**base_dump, "ltt_certificate": stmt_cert})
+    assert prof_stmt.certified_cutoff(primitive="statement") is not None
+    assert prof_stmt.certified_cutoff(primitive="choice") is None
+    assert prof_stmt.certified_cutoff(4, primitive="statement") is None
+
+    # Infeasible target_risk inside forged dict raises ValidationError (not raw CalibrationError)
+    with pytest.raises(ValidationError, match="Infeasible LTT"):
+        CalibrationProfile.model_validate(
+            {**base_dump, "ltt_certificate": {**valid_cert, "target_risk": 1e-20}}
+        )
+
+    # Forged p_value disagreeing with binomial_pvalue raises ValidationError
+    with pytest.raises(ValidationError, match="p_value does not match"):
+        CalibrationProfile.model_validate(
+            {**base_dump, "ltt_certificate": {**valid_cert, "p_value": 1e-9}}
+        )
+
+    # Threshold field mismatch raises ValidationError
+    with pytest.raises(ValidationError, match="abstain_threshold must equal certified_threshold"):
+        CalibrationProfile.model_validate(
+            {
+                **base_dump,
+                "ltt_certificate": {
+                    **valid_cert,
+                    "certified_threshold": 0.50,
+                    "abstain_threshold": 0.75,
+                },
+            }
+        )
+
+    # Recursive by_choice_count inside a sub-certificate raises ValidationError
+    nested_sub = {**valid_cert, "by_choice_count": {"2": dict(valid_cert)}}
+    with pytest.raises(ValidationError, match="nested by_choice_count"):
+        CalibrationProfile.model_validate(
+            {
+                **base_dump,
+                "ltt_certificate": {**valid_cert, "by_choice_count": {"2": nested_sub}},
+            }
+        )
+
+
+def test_extreme_near_chance_damping_oob_small_b_and_combined_per_count_diagnostics():
+    # 1. Out-of-domain <50%-accurate K=2 slice with ~54% validation accuracy must NOT ship T_2 = 100.0!
+    cal_rows = [[4.0, -4.0]] * 30
+    cal_labels = [0] * 13 + [1] * 17  # 43.3% accuracy -> raw T_2 = 100.0
+    cal_groups = [f"cg-{i // 5}" for i in range(30)]
+    val_rows = [[4.0, -4.0]] * 40
+    val_labels = [0] * 21 + [1] * 19  # 52.5% accuracy (T=100 would lower validation ECE/Brier/NLL!)
+    val_groups = [f"vg-{i // 10}" for i in range(40)]
+
+    prof = fit_temperature(
+        cal_rows,
+        cal_labels,
+        cluster_ids=cal_groups,
+        validation_rows=val_rows,
+        validation_labels=val_labels,
+        validation_cluster_ids=val_groups,
+        backend="fixture",
+        model="fixture-v1",
+        revision="abc123",
+    )
+    assert prof.temperature == pytest.approx(1.0)
+    assert prof.temperature_for(2) == pytest.approx(1.0)
+    assert prof.transform([4.0, -4.0])[0] > 0.999
+    assert prof.diagnostics["primitives"]["choice"]["by_count"]["2"]["rejected"] is True
+
+    # 2. Small bootstrap_replicates (B=2 across 10 clusters -> several clusters have 0 OOB draws)
+    # still activates the OOB cluster guard via any(oob_temps_by_cluster)!
+    oob_rows = [[4.0, -4.0]] * 30
+    oob_labels = [0] * 12 + [1] * 18
+    oob_groups = [f"g-{i // 3}" for i in range(30)]
+    oob_prof = fit_temperature(
+        oob_rows,
+        oob_labels,
+        cluster_ids=oob_groups,
+        bootstrap_replicates=2,
+        bootstrap_seed=7,
+        backend="fixture",
+        model="fixture-v1",
+        revision="abc123",
+    )
+    choice_val = oob_prof.diagnostics["primitives"]["choice"]["validation"]
+    assert choice_val is not None
+    assert choice_val["source"] == "oob_clusters"
+    assert oob_prof.temperature == pytest.approx(1.0)

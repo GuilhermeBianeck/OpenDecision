@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from opendecision import DecisionModel
 from opendecision.server import create_app
+from opendecision.server.app import DECISION_MAX_BODY_BYTES
 from opendecision.server.body import MAX_BODY_BYTES
 
 REQUEST = {
@@ -217,7 +218,50 @@ def test_other_input_bounds(client):
     assert (
         client.post("/v1/multi-label", json={"state": "", "labels": ["a", "a"]}).status_code == 422
     )
-    assert client.post("/v1/decide", content=b"x" * (MAX_BODY_BYTES + 1)).status_code == 413
+    assert (
+        client.post("/v1/decide", content=b"x" * (DECISION_MAX_BODY_BYTES + 1)).status_code == 413
+    )
+    assert client.post("/v1/models", content=b"x" * (MAX_BODY_BYTES + 1)).status_code == 413
+
+
+def test_native_routes_accept_1_to_2_mib_states_and_guard_deep_nesting(client):
+    state_1_5_mib = "billing " * 190_000  # ~1.52 MiB (> 1 MiB old cap, <= 2 MiB state cap)
+    assert MAX_BODY_BYTES < len(state_1_5_mib) < 2_097_152
+
+    ok_decide = client.post(
+        "/v1/decide",
+        json={"state": state_1_5_mib, "question": "Team?", "choices": ["billing", "tech"]},
+    )
+    assert ok_decide.status_code == 200
+    assert ok_decide.json()["choice"] == "billing"
+
+    err_decide = client.post(
+        "/v1/decide",
+        json={
+            "state": state_1_5_mib,
+            "question": "Team?",
+            "choices": ["billing", "tech"],
+            "truncation": "error",
+        },
+    )
+    assert err_decide.status_code == 422
+
+    ok_ask = client.post(
+        "/v1/ask",
+        json={
+            "state": state_1_5_mib,
+            "questions": {"q": {"type": "boolean", "statement": "billing"}},
+        },
+    )
+    assert ok_ask.status_code == 200
+
+    deep_raw = b"[" * 2000 + b"]" * 2000
+    res_deep = client.post(
+        "/v1/decide",
+        content=deep_raw,
+        headers={"content-type": "application/json"},
+    )
+    assert res_deep.status_code == 422
 
 
 def test_bounded_concurrency_and_responsive_health():

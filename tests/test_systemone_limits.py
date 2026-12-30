@@ -85,7 +85,11 @@ def test_body_cap_is_32_mib_here_and_1_mib_elsewhere(client):
     # Whitespace is valid JSON, so padding grows the body without changing it.
     padded = encoded() + b" " * (2 * MAX_BODY_BYTES)
     assert post(client, padded).status_code == 200
-    assert client.post("/v1/decide", content=padded, headers=JSON).status_code == 413
+    decide_padded = json.dumps(
+        {"state": "s", "question": "q?", "choices": ["a", "b"]}
+    ).encode() + b" " * (2 * MAX_BODY_BYTES)
+    assert client.post("/v1/decide", content=decide_padded, headers=JSON).status_code == 200
+    assert client.post("/v1/models", content=padded, headers=JSON).status_code == 413
     too_big = encoded() + b" " * SYSTEMONE_MAX_BODY_BYTES
     response = post(client, too_big)
     assert response.status_code == 413
@@ -161,3 +165,130 @@ def test_413_when_a_small_body_inflates_past_the_cap(client):
     response = post(client, bomb, **{"content-encoding": "gzip"})
     assert response.status_code == 413
     assert "Decompressed" in response.json()["detail"]
+
+
+def test_extreme_json_nesting_returns_422_instead_of_500_recursion_error(client):
+    deep_arrays = b"[" * 2000 + b"]" * 2000
+    res = post(client, deep_arrays)
+    assert res.status_code == 422
+    assert "nesting" in res.json()["detail"]
+
+
+def test_depth_64_guards_in_render_asset_binder_and_image_lift():
+    from opendecision.images import AssetBinder, extract_images
+    from opendecision.systemone import render
+
+    def make_depth(n: int) -> dict:
+        node: dict = {"leaf": "ok"}
+        for _ in range(n - 1):
+            node = {"inner": node}
+        return node
+
+    d64 = make_depth(64)
+    assert "leaf: ok" in render(d64)
+    assert AssetBinder({}).walk(d64) == d64
+    assert extract_images(d64) == (d64, [])
+
+    d65 = make_depth(65)
+    for fn in (
+        lambda: render(d65),
+        lambda: AssetBinder({}).walk(d65),
+        lambda: extract_images(d65),
+    ):
+        with pytest.raises(ValueError, match="JSON nesting exceeds 64 levels"):
+            fn()
+
+
+def test_multi_member_gzip_and_trailing_garbage_enforcement(client):
+    raw = encoded()
+    mid = len(raw) // 2
+    multi_gzip = gzip.compress(raw[:mid]) + gzip.compress(raw[mid:])
+    res = post(client, multi_gzip, **{"content-encoding": "gzip"})
+    assert res.status_code == 200
+
+    # Trailing garbage after a valid gzip member must return 400, never be ignored.
+    with_garbage = gzip.compress(raw) + b"trailing-garbage"
+    assert post(client, with_garbage, **{"content-encoding": "gzip"}).status_code == 400
+
+    # Truncated second gzip member must return 400.
+    with_truncated_second = gzip.compress(raw[:mid]) + gzip.compress(raw[mid:])[:-8]
+    assert post(client, with_truncated_second, **{"content-encoding": "gzip"}).status_code == 400
+
+    # Cumulative max_bytes across multiple gzip members must return 413.
+    half_cap = (SYSTEMONE_MAX_BODY_BYTES // 2) + 1024
+    multi_bomb = gzip.compress(b" " * half_cap) + gzip.compress(b" " * half_cap)
+    res_bomb = post(client, multi_bomb, **{"content-encoding": "gzip"})
+    assert res_bomb.status_code == 413
+
+
+def test_multi_frame_zstd_and_trailing_garbage_enforcement(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from opendecision.server.body import BodyError, decode_body
+
+    # Frame format for deterministic RFC-8878 multi-frame unit testing: b"ZFRAME:<len>:<payload>"
+    def make_frame(payload: bytes) -> bytes:
+        return f"ZFRAME:{len(payload)}:".encode("ascii") + payload
+
+    class FakeZstdDecompressor:
+        def __init__(self) -> None:
+            self.eof = False
+            self.unused_data = b""
+            self.needs_input = True
+            self._pending = b""
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            buf = bytes(data) if data else b""
+            if self._pending:
+                out = self._pending
+                self._pending = b""
+            else:
+                if not buf.startswith(b"ZFRAME:"):
+                    raise ValueError("invalid zstd frame magic")
+                parts = buf.split(b":", 2)
+                if len(parts) < 3 or not parts[1].isdigit():
+                    raise ValueError("corrupt zstd header")
+                expected_len = int(parts[1])
+                rest = parts[2]
+                if len(rest) < expected_len:
+                    self.eof = False
+                    self.needs_input = True
+                    out = rest
+                    self.unused_data = b""
+                    if 0 <= max_length < len(out):
+                        return out[:max_length]
+                    return out
+                out = rest[:expected_len]
+                self.unused_data = rest[expected_len:]
+                self.eof = True
+            if 0 <= max_length < len(out):
+                head, tail = out[:max_length], out[max_length:]
+                if self.eof:
+                    self._pending = tail
+                    self.eof = False
+                    self.needs_input = False
+                return head
+            if not self._pending and not self.needs_input:
+                self.eof = True
+                self.needs_input = True
+            return out
+
+    fake_mod = SimpleNamespace(ZstdDecompressor=FakeZstdDecompressor)
+    monkeypatch.setitem(sys.modules, "compression", SimpleNamespace(zstd=fake_mod))
+    monkeypatch.setitem(sys.modules, "compression.zstd", fake_mod)
+
+    stream = make_frame(b'{"hello": ') + make_frame(b'"world"}')
+    assert decode_body(stream, "zstd", 1024) == b'{"hello": "world"}'
+
+    with pytest.raises(BodyError) as err_garbage:
+        decode_body(make_frame(b"{}") + b"garbage", "zstd", 1024)
+    assert err_garbage.value.status == 400
+
+    with pytest.raises(BodyError) as err_trunc:
+        decode_body(make_frame(b'{"a":') + make_frame(b"12345")[:-2], "zstd", 1024)
+    assert err_trunc.value.status == 400
+
+    with pytest.raises(BodyError) as err_bomb:
+        decode_body(make_frame(b"a" * 600) + make_frame(b"b" * 600), "zstd", 1000)
+    assert err_bomb.value.status == 413

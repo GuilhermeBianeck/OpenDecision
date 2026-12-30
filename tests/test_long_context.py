@@ -442,3 +442,92 @@ def test_long_context_curve_clamps_max_length_and_matches_exact_filler(tmp_path)
         ]
     )
     assert out_json.is_file()
+
+
+def test_slice_state_text_budget_at_or_above_length_never_duplicates_tokens():
+    from test_decoder import FakeTokenizer
+
+    from opendecision.backends.truncation import slice_state_text
+
+    tok = FakeTokenizer()
+    ids = tok.encode("alpha beta gamma delta")
+    assert len(ids) == 4
+
+    for budget in (4, 5, 12, 100):
+        for mode in ("head_tail", "prefix"):
+            rendered = slice_state_text(tok, ids, budget, mode, lambda s: s)
+            assert rendered == "alpha beta gamma delta"
+            assert HEAD_TAIL_MARKER not in rendered
+
+
+def test_fit_prompts_auto_reversal_rev_max_guard_and_mlx_pass2_overflow_guard():
+    from test_decoder import FakeTokenizer
+    from test_two_way_attention import _build_fake_mlx_backend, _ToyVector
+
+    class _AsymmetricReversalTokenizer(FakeTokenizer):
+        """Simulates wide-label BPE boundary shift where reversed options cost +28 tokens."""
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            base = super().encode(text, add_special_tokens=add_special_tokens)
+            if "A. long_tail_option" in text:
+                return base + [self.vocabulary["A"]] * 28  # > 16-token delta!
+            return base
+
+    backend = create_backend("lightning", max_length=135, permutations="auto")
+    assert isinstance(backend, DecisionMLXBackend)
+    backend._tokenizer = _AsymmetricReversalTokenizer()
+
+    state = " ".join(f"s{i}" for i in range(55))
+    q_fwd = backend._question_text("Pick?", ["short_head", "long_tail_option"])
+    q_rev = backend._question_text("Pick?", ["long_tail_option", "short_head"])
+    fwd_len = len(backend._prompt_ids(state, q_fwd))
+    rev_len = len(backend._prompt_ids(state, q_rev))
+    # Forward fits comfortably (<= max_length - 16), while reversal exceeds max_length=135!
+    assert fwd_len <= 135 - 16 and rev_len > 135
+
+    # Under truncation="error", _fit_prompts checks rev_max and raises InputTooLongError:
+    backend._active_counts = [2]
+    backend._active_auto_reversals = [q_rev]
+    try:
+        with pytest.raises(InputTooLongError, match="max_length=135"):
+            backend._fit_prompts(state, [q_fwd], truncation="error")
+
+        # Under truncation="head_tail", _fit_prompts truncates state so BOTH forward and reversal fit:
+        fitted = backend._fit_prompts(state, [q_fwd], truncation="head_tail")
+        assert len(fitted[0]) <= 135
+        assert len(backend._prompt_ids(backend._fitted_state, q_rev)) <= 135
+    finally:
+        backend._active_counts = None
+        backend._active_auto_reversals = None
+
+    # Also verify MLXDecoderBackend._run_group guards if len(rev_ids) > max_length at runtime:
+    mlx_b, _, _ = _build_fake_mlx_backend(two_way=True, max_length=80, permutations=1)
+    mlx_b.permutations = "auto"
+    mlx_b.order_cutoff = 0.99
+    seen_lengths: list[int] = []
+
+    orig_prompt_ids = mlx_b._prompt_ids
+
+    def inflated_rev_prompt_ids(st: str, q: str, *, reread: bool = False) -> list[int]:
+        ids = orig_prompt_ids(st, q, reread=reread)
+        if "A. opt_b" in q:
+            return ids + [1] * 90  # exceeds max_length=80
+        return ids
+
+    def spy_two_way(ids: list[int]) -> _ToyVector:
+        seen_lengths.append(len(ids))
+        assert len(ids) <= mlx_b.max_length
+        vals = [-20.0] * 400
+        vals[mlx_b._letter_ids[0]] = -0.65
+        vals[mlx_b._letter_ids[1]] = -0.75
+        return _ToyVector(vals)
+
+    mlx_b._prompt_ids = inflated_rev_prompt_ids  # type: ignore[method-assign]
+    mlx_b._fit_prompts = lambda st, qs, truncation=None: [orig_prompt_ids(st, q) for q in qs]  # type: ignore[method-assign]
+    mlx_b._two_way_last_logits = spy_two_way  # type: ignore[method-assign]
+
+    res = DecisionModel(backend=mlx_b, calibration=False).choose(
+        state="short state", question="Which?", choices=["opt_a", "opt_b"]
+    )
+    assert len(seen_lengths) == 1  # oversized rev_ids safely skipped!
+    assert res.metadata["orders_evaluated"] == 1

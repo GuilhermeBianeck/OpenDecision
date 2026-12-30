@@ -22,10 +22,10 @@ from opendecision.backends.decoder import (
     DecoderBackend,
     OrderAveraging,
     _average_reread_logprobs,
+    _build_backend_label_readout,
     _softmax_probs,
     _top2_margin,
     aggregate_group_logprobs,
-    build_label_readout,
 )
 from opendecision.errors import BackendError
 from opendecision.memory import MLX_CACHE_LIMIT_BYTES, check_memory
@@ -90,6 +90,10 @@ class MLXDecoderBackend(DecoderBackend):
         self._lm: Any = None
         self._make_cache: Any = None
         self._create_ssm_mask: Any = None
+        self._last_mlx_cache: Any = None
+        self._last_mlx_shared: int = 0
+        self._last_mlx_shared_head: list[int] = []
+        self._last_mlx_use_two_way: bool = False
 
     @property
     def metadata(self) -> dict[str, Any]:
@@ -140,8 +144,15 @@ class MLXDecoderBackend(DecoderBackend):
                 quant = config.get("quantization", {})
                 if quant.get("bits") != 4 or quant.get("group_size") != 64:
                     raise BackendError("Checkpoint does not match the pinned Q4/group64 format.")
-                readout = build_label_readout(tokenizer, self.labels, self.label_prefix)
+                readout = _build_backend_label_readout(
+                    tokenizer,
+                    self.labels,
+                    self.label_prefix,
+                    allow_saif_fallback=self._default_saif_labels,
+                )
                 model.eval()
+                self.labels = readout.labels
+                self.max_options = len(self.labels)
                 self._lm = getattr(model, "language_model", model)
                 self._mx, self._make_cache = mx, make_prompt_cache
                 self._create_ssm_mask = create_ssm_mask
@@ -271,15 +282,32 @@ class MLXDecoderBackend(DecoderBackend):
         if not layers:
             return False
         for layer in layers:
-            if not (hasattr(layer, "input_layernorm") and hasattr(layer, "mlp")):
+            if not (
+                hasattr(layer, "input_layernorm")
+                and hasattr(layer, "post_attention_layernorm")
+                and hasattr(layer, "mlp")
+            ):
+                return False
+            if getattr(layer, "use_sliding", False):
                 return False
             if getattr(layer, "is_linear", False):
                 lin = getattr(layer, "linear_attn", None)
                 if lin is None or not hasattr(lin, "in_proj_qkv"):
                     return False
             else:
+                if _is_mlx_recurrent_layer(layer):
+                    return False
                 att = getattr(layer, "self_attn", None)
-                if att is None or not hasattr(att, "q_proj") or not hasattr(att, "rope"):
+                if (
+                    att is None
+                    or not hasattr(att, "q_proj")
+                    or not hasattr(att, "k_proj")
+                    or not hasattr(att, "v_proj")
+                    or not hasattr(att, "o_proj")
+                    or not hasattr(att, "rope")
+                    or not (hasattr(att, "num_attention_heads") or hasattr(att, "n_heads"))
+                    or not (hasattr(att, "num_key_value_heads") or hasattr(att, "n_kv_heads"))
+                ):
                     return False
         return True
 
@@ -423,9 +451,11 @@ class MLXDecoderBackend(DecoderBackend):
                 )
             else:
                 att = layer.self_attn
-                q_reshaped = att.q_proj(normed).reshape(1, total_len, att.num_attention_heads, -1)
-                keys = att.k_proj(normed).reshape(1, total_len, att.num_key_value_heads, -1)
-                values = att.v_proj(normed).reshape(1, total_len, att.num_key_value_heads, -1)
+                n_heads = getattr(att, "num_attention_heads", None) or att.n_heads
+                n_kv_heads = getattr(att, "num_key_value_heads", None) or att.n_kv_heads
+                q_reshaped = att.q_proj(normed).reshape(1, total_len, n_heads, -1)
+                keys = att.k_proj(normed).reshape(1, total_len, n_kv_heads, -1)
+                values = att.v_proj(normed).reshape(1, total_len, n_kv_heads, -1)
                 if q_reshaped.shape[-1] == 2 * keys.shape[-1]:
                     queries, gate = mx.split(q_reshaped, 2, axis=-1)
                     gate = gate.reshape(1, total_len, -1)
@@ -521,6 +551,109 @@ class MLXDecoderBackend(DecoderBackend):
             return self._lm.lm_head(gathered)[:, 0, :]
         return self._lm.model.embed_tokens.as_linear(gathered)[:, 0, :]
 
+    def _clear_group_runtime_state(self) -> None:
+        super()._clear_group_runtime_state()
+        self._last_mlx_cache = None
+        self._last_mlx_shared = 0
+        self._last_mlx_shared_head = []
+        self._last_mlx_use_two_way = False
+
+    def _run_multi_order_reread(
+        self,
+        order_suffixes: list[str],
+        count: int,
+        order_prompt_tokens: list[int],
+    ) -> tuple[list[list[float]], int] | None:
+        """Evaluate doubled MLX prompts across ``P >= 2`` option orders symmetrically."""
+        if not self._group_auto_handled or not order_suffixes:
+            return None
+        mx = self._mx
+        safe_questions = [self._escape(q) for q in order_suffixes]
+        doubled_list = [
+            self._prompt_ids(self._fitted_state, q, reread=True) for q in safe_questions
+        ]
+        if any(len(d_ids) > self.max_length for d_ids in doubled_list):
+            return None
+        item_use_two_way = (
+            self._last_mlx_use_two_way and max(order_prompt_tokens) <= TWO_WAY_MAX_TOKENS
+        )
+        if item_use_two_way and any(len(d_ids) > TWO_WAY_MAX_TOKENS for d_ids in doubled_list):
+            return None
+
+        groups, flat_ids = self._option_token_groups(count)
+        flat_arr = mx.array(flat_ids)
+        selected_arrays: list[Any] = []
+        reread_tokens = 0
+
+        if item_use_two_way:
+            for d_ids in doubled_list:
+                logits = self._two_way_last_logits(d_ids).astype(mx.float32)
+                logprobs = logits - mx.logsumexp(logits)
+                selected_arrays.append(logprobs[flat_arr])
+                reread_tokens += len(d_ids)
+        elif (
+            self._last_mlx_cache is not None
+            and self._last_mlx_shared
+            and all(
+                d_ids[: self._last_mlx_shared] == self._last_mlx_shared_head
+                for d_ids in doubled_list
+            )
+        ):
+            d_sufs = [d_ids[self._last_mlx_shared :] for d_ids in doubled_list]
+            reread_tokens = sum(len(suf) for suf in d_sufs)
+            if len(d_sufs) > 1 and self._can_batch_suffix_cache(self._last_mlx_cache, d_sufs):
+                batch_out = self._batched_suffix_logits(d_sufs, self._last_mlx_cache).astype(
+                    mx.float32
+                )
+                lse = mx.logsumexp(batch_out, axis=-1, keepdims=True)
+                all_lp = batch_out - lse
+                for pos in range(len(d_sufs)):
+                    selected_arrays.append(all_lp[pos][flat_arr])
+            else:
+                for suf in d_sufs:
+                    fork = copy.deepcopy(self._last_mlx_cache)
+                    logits = self._last_logits(suf, fork).astype(mx.float32)
+                    logprobs = logits - mx.logsumexp(logits)
+                    selected_arrays.append(logprobs[flat_arr])
+        else:
+            r_shared = common_prefix_length(doubled_list) if len(doubled_list) > 1 else 0
+            d_sufs = [d_ids[r_shared:] for d_ids in doubled_list]
+            reread_tokens = r_shared + sum(len(suf) for suf in d_sufs)
+            if r_shared and len(d_sufs) > 1 and self._can_pack_tree(r_shared, d_sufs):
+                tree_out = self._packed_tree_logits(doubled_list[0][:r_shared], d_sufs).astype(
+                    mx.float32
+                )
+                lse = mx.logsumexp(tree_out, axis=-1, keepdims=True)
+                all_lp = tree_out - lse
+                for pos in range(len(d_sufs)):
+                    selected_arrays.append(all_lp[pos][flat_arr])
+            elif r_shared:
+                r_cache = self._make_cache(self._lm)
+                self._prefill(doubled_list[0][:r_shared], r_cache)
+                if len(d_sufs) > 1 and self._can_batch_suffix_cache(r_cache, d_sufs):
+                    batch_out = self._batched_suffix_logits(d_sufs, r_cache).astype(mx.float32)
+                    lse = mx.logsumexp(batch_out, axis=-1, keepdims=True)
+                    all_lp = batch_out - lse
+                    for pos in range(len(d_sufs)):
+                        selected_arrays.append(all_lp[pos][flat_arr])
+                else:
+                    for suf in d_sufs:
+                        fork = copy.deepcopy(r_cache)
+                        logits = self._last_logits(suf, fork).astype(mx.float32)
+                        logprobs = logits - mx.logsumexp(logits)
+                        selected_arrays.append(logprobs[flat_arr])
+            else:
+                for d_ids in doubled_list:
+                    logits = self._last_logits(d_ids, self._make_cache(self._lm)).astype(mx.float32)
+                    logprobs = logits - mx.logsumexp(logits)
+                    selected_arrays.append(logprobs[flat_arr])
+
+        mx.eval(*selected_arrays)
+        return (
+            [aggregate_group_logprobs(sel.tolist(), groups) for sel in selected_arrays],
+            reread_tokens,
+        )
+
     def _run_group(self, state_text: str, suffixes: list[str]) -> list[list[float]]:
         mx = self._mx
         prompts = self._fit_prompts(state_text, suffixes)
@@ -542,9 +675,9 @@ class MLXDecoderBackend(DecoderBackend):
             for idx in one_way_indexes:
                 rev_text = auto_reversals[idx]
                 if rev_text is not None:
-                    one_way_auto_rev_prompts[idx] = self._prompt_ids(
-                        self._fitted_state, self._escape(rev_text)
-                    )
+                    rev_candidate = self._prompt_ids(self._fitted_state, self._escape(rev_text))
+                    if len(rev_candidate) <= self.max_length:
+                        one_way_auto_rev_prompts[idx] = rev_candidate
         # Share the common prefix across multiple one-way prompts or across a one-way
         # auto-reversal candidate so Pass 2 never re-prefills the state prefix.
         if len(one_way_indexes) > 1:
@@ -565,10 +698,11 @@ class MLXDecoderBackend(DecoderBackend):
             if shared and len(one_way_indexes) > 1
             else []
         )
-        # Retain a prefilled KVCache whenever one-way auto-reversal may need Pass 2.
+        # Retain a prefilled KVCache whenever one-way auto-reversal or re-read may need Pass 2.
         if (
             one_way_suffixes
             and not one_way_auto_rev_prompts
+            and self.reread_below is None
             and self._can_pack_tree(shared, one_way_suffixes)
         ):
             cache = None
@@ -614,18 +748,24 @@ class MLXDecoderBackend(DecoderBackend):
             for selected, groups in zip(selected_arrays, option_groups)
         ]
 
+        shared_head = prompts[one_way_indexes[0]][:shared] if shared and one_way_indexes else []
+        auto_rev_lengths: dict[int, int] = {}
         if auto_reversals is not None:
-            shared_head = prompts[one_way_indexes[0]][:shared] if shared and one_way_indexes else []
             auto_jobs: list[tuple[int, int, Any]] = []
             batched_one_way_auto: list[tuple[int, list[int]]] = []
             for index, rev_text in enumerate(auto_reversals):
                 if rev_text is None:
+                    continue
+                if not all(math.isfinite(v) for v in rows[index]):
                     continue
                 if _top2_margin(rows[index]) >= self.order_cutoff:
                     continue
                 rev_ids = one_way_auto_rev_prompts.get(index)
                 if rev_ids is None:
                     rev_ids = self._prompt_ids(self._fitted_state, self._escape(rev_text))
+                if len(rev_ids) > self.max_length:
+                    continue
+                auto_rev_lengths[index] = len(rev_ids)
                 if use_two_way and len(rev_ids) <= TWO_WAY_MAX_TOKENS:
                     logits_2 = self._two_way_last_logits(rev_ids).astype(mx.float32)
                     logprobs_2 = logits_2 - mx.logsumexp(logits_2)
@@ -677,44 +817,77 @@ class MLXDecoderBackend(DecoderBackend):
                     self._group_order_tokens[index] = extra_tok
 
         if self.reread_below is not None:
-            reread_jobs: list[tuple[int, int, Any]] = []
-            shared_head = prompts[one_way_indexes[0]][:shared] if shared and one_way_indexes else []
+            reread_jobs: list[tuple[int, int, list[Any]]] = []
             for index, (prompt, row_first) in enumerate(zip(prompts, rows)):
                 if eligible is not None and not eligible[index]:
                     continue
-                if self._group_orders[index] > 1:
+                if not all(math.isfinite(v) for v in row_first):
                     continue
-                if max(_softmax_probs(row_first)) >= self.reread_below:
+                probs_after_order = _softmax_probs(row_first)
+                if max(probs_after_order) >= self.reread_below:
                     continue
-                if len(prompt) > self.reread_max_tokens:
-                    continue
-                doubled_ids = self._prompt_ids(
-                    self._fitted_state, self._fitted_questions[index], reread=True
+                rev_text_item = (
+                    auto_reversals[index]
+                    if auto_reversals is not None and self._group_orders[index] == 2
+                    else None
                 )
-                if len(doubled_ids) > self.max_length:
-                    continue
-                if self.two_way and len(doubled_ids) > TWO_WAY_MAX_TOKENS:
-                    continue
-                if self.two_way:
-                    logits_2 = self._two_way_last_logits(doubled_ids).astype(mx.float32)
-                    logprobs_2 = logits_2 - mx.logsumexp(logits_2)
-                elif cache is not None and shared and doubled_ids[:shared] == shared_head:
-                    fork_2 = copy.deepcopy(cache)
-                    logits_2 = self._last_logits(doubled_ids[shared:], fork_2).astype(mx.float32)
-                    logprobs_2 = logits_2 - mx.logsumexp(logits_2)
+                if rev_text_item is not None:
+                    max_p_len = max(len(prompt), auto_rev_lengths.get(index, len(prompt)))
+                    q_list = [self._fitted_questions[index], self._escape(rev_text_item)]
                 else:
-                    logits_2 = self._last_logits(doubled_ids, self._make_cache(self._lm)).astype(
-                        mx.float32
-                    )
+                    max_p_len = len(prompt)
+                    q_list = [self._fitted_questions[index]]
+                if max_p_len > self.reread_max_tokens:
+                    continue
+                item_use_two_way = use_two_way and max_p_len <= TWO_WAY_MAX_TOKENS
+                doubled_list = [
+                    self._prompt_ids(self._fitted_state, q, reread=True) for q in q_list
+                ]
+                if any(len(d_ids) > self.max_length for d_ids in doubled_list):
+                    continue
+                if item_use_two_way and any(
+                    len(d_ids) > TWO_WAY_MAX_TOKENS for d_ids in doubled_list
+                ):
+                    continue
+                flat_arr = mx.array(option_flat_ids[index])
+                item_arrays: list[Any] = []
+                item_reread_tokens = 0
+                for d_ids in doubled_list:
+                    if item_use_two_way:
+                        logits_2 = self._two_way_last_logits(d_ids).astype(mx.float32)
+                        item_reread_tokens += len(d_ids)
+                    elif cache is not None and shared and d_ids[:shared] == shared_head:
+                        fork_2 = copy.deepcopy(cache)
+                        logits_2 = self._last_logits(d_ids[shared:], fork_2).astype(mx.float32)
+                        item_reread_tokens += len(d_ids) - shared
+                    else:
+                        logits_2 = self._last_logits(d_ids, self._make_cache(self._lm)).astype(
+                            mx.float32
+                        )
+                        item_reread_tokens += len(d_ids)
                     logprobs_2 = logits_2 - mx.logsumexp(logits_2)
-                reread_jobs.append(
-                    (index, len(doubled_ids), logprobs_2[mx.array(option_flat_ids[index])])
-                )
+                    item_arrays.append(logprobs_2[flat_arr])
+                reread_jobs.append((index, item_reread_tokens, item_arrays))
             if reread_jobs:
-                mx.eval(*(arr for _, _, arr in reread_jobs))
-                for index, reread_len, selected_2 in reread_jobs:
-                    scores_2 = aggregate_group_logprobs(selected_2.tolist(), option_groups[index])
+                mx.eval(*(arr for _, _, arr_list in reread_jobs for arr in arr_list))
+                for index, reread_len, arr_list in reread_jobs:
+                    if len(arr_list) == 2:
+                        scores_id_2 = aggregate_group_logprobs(
+                            arr_list[0].tolist(), option_groups[index]
+                        )
+                        scores_rev_2 = aggregate_group_logprobs(
+                            arr_list[1].tolist(), option_groups[index]
+                        )
+                        scores_2 = [0.5 * (a + b) for a, b in zip(scores_id_2, scores_rev_2[::-1])]
+                    else:
+                        scores_2 = aggregate_group_logprobs(
+                            arr_list[0].tolist(), option_groups[index]
+                        )
                     rows[index] = _average_reread_logprobs(rows[index], scores_2)
-                    self._group_passes[index] = 2
+                    self._group_passes[index] += len(arr_list)
                     self._group_reread_tokens[index] = reread_len
+        self._last_mlx_cache = cache
+        self._last_mlx_shared = shared
+        self._last_mlx_shared_head = shared_head
+        self._last_mlx_use_two_way = use_two_way
         return rows

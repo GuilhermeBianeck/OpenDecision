@@ -222,26 +222,38 @@ def parse_largha_temperatures(raw: Any) -> tuple[float, float, float]:
     """Validate the 3-element ``[choice, score, noul]`` temperature vector."""
     if raw is None:
         return DEFAULT_TEMPERATURES
+    if isinstance(raw, (str, bytes, dict)):
+        raise ValueError("Largha temperature vector must contain 3 positive finite floats")
     values = tuple(float(v) for v in raw)
     if len(values) != 3 or any(not math.isfinite(v) or v <= 0 for v in values):
         raise ValueError("Largha temperature vector must contain 3 positive finite floats")
     return (values[0], values[1], values[2])
 
 
+_TORCH_INIT_LOCK = threading.Lock()
+
+
 @contextlib.contextmanager
 def _skip_torch_random_init(torch: Any) -> Iterator[None]:
     """Skip expensive ``trunc_normal_``/``normal_`` temp allocations before weight loading."""
-    saved: dict[str, Any] = {}
-    for name in ("normal_", "trunc_normal_", "uniform_", "kaiming_uniform_", "xavier_uniform_"):
-        fn = getattr(torch.nn.init, name, None)
-        if fn is not None:
-            saved[name] = fn
-            setattr(torch.nn.init, name, lambda tensor, *a, **kw: tensor)
-    try:
-        yield
-    finally:
-        for name, fn in saved.items():
-            setattr(torch.nn.init, name, fn)
+    with _TORCH_INIT_LOCK:
+        saved: dict[str, Any] = {}
+        for name in (
+            "normal_",
+            "trunc_normal_",
+            "uniform_",
+            "kaiming_uniform_",
+            "xavier_uniform_",
+        ):
+            fn = getattr(torch.nn.init, name, None)
+            if fn is not None:
+                saved[name] = fn
+                setattr(torch.nn.init, name, lambda tensor, *a, **kw: tensor)
+        try:
+            yield
+        finally:
+            for name, fn in saved.items():
+                setattr(torch.nn.init, name, fn)
 
 
 def stream_safetensors_into_module(
@@ -343,12 +355,16 @@ def build_largha_torch_model(
             q = q.view(bsz, seqlen, self.heads, self.hd).transpose(1, 2)
             k = k.view(bsz, seqlen, self.heads, self.hd).transpose(1, 2)
             v = v.view(bsz, seqlen, self.heads, self.hd).transpose(1, 2)
-            scores = torch.matmul(q.float(), k.float().transpose(-2, -1)) * (
-                1.0 / math.sqrt(self.hd)
-            )
-            scores = scores + attn_bias
-            probs = torch.softmax(scores, dim=-1).to(v.dtype)
-            out = torch.matmul(probs, v).transpose(1, 2).contiguous().view(bsz, seqlen, self.d)
+            if not torch.onnx.is_in_onnx_export():
+                out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias.to(dtype=q.dtype))
+            else:
+                scores = torch.matmul(q.float(), k.float().transpose(-2, -1)) * (
+                    1.0 / math.sqrt(self.hd)
+                )
+                scores = scores + attn_bias
+                probs = torch.softmax(scores, dim=-1).to(v.dtype)
+                out = torch.matmul(probs, v)
+            out = out.transpose(1, 2).contiguous().view(bsz, seqlen, self.d)
             return self.out_proj(out)
 
     class _HeadLayer(nn.Module):
@@ -830,8 +846,6 @@ class LarghaBackend(LarghaProtocolMixin):
             if self._model is not None:
                 return
             started = time.perf_counter()
-            if self.name in MODEL_SPECS:
-                check_memory(MODEL_SPECS[self.name], device=self.device)
             try:
                 import torch
                 from huggingface_hub import snapshot_download
@@ -840,7 +854,10 @@ class LarghaBackend(LarghaProtocolMixin):
                     "Local inference requires optional dependencies. "
                     "Install with: pip install -e '.[inference]'"
                 ) from exc
-            self.device = select_device(self.device, torch)
+            target_device = select_device(self.device, torch)
+            if self.name in MODEL_SPECS:
+                check_memory(MODEL_SPECS[self.name], device=target_device)
+            self.device = target_device
             if self.precision is None:
                 self.precision = default_precision(self.device)
             if self.device == "cpu" and self.precision == "float16":
@@ -938,9 +955,12 @@ class LarghaBackend(LarghaProtocolMixin):
         decisions: list[DecisionRequest],
         statements: list[StatementRequest],
     ) -> tuple[list[list[float]], list[list[float]]]:
-        if not decisions and not statements:
-            return [], []
         with self._lock:
+            if not decisions and not statements:
+                self._last_truncated = []
+                self._last_statement_truncated = []
+                self._truncated_candidates = 0
+                return [], []
             self.load()
             self._truncated_candidates = 0
             return self._score_largha_mixed(decisions, statements)

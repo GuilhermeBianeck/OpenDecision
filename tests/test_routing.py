@@ -59,6 +59,9 @@ def test_recommend_returns_the_measured_v03_choice_and_rejects_unknown_tasks():
     assert recommend("many_questions").backend == "decoder"
     assert recommend("rubric").backend == "lightning"
     assert recommend("rubric").portable_backend == "smart"
+    assert "0.095 expected step error" in recommend("rubric").evidence
+    assert "0.0158 calibrated ECE" in recommend("classification").evidence
+    assert "lightning_vision (4.08 GB peak)" in recommend("classification").evidence
     with pytest.raises(BackendError, match="Unknown task"):
         recommend("chess")
 

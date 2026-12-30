@@ -255,6 +255,240 @@ BPE_SUBWORD_LABELS: tuple[str, ...] = (
     "ell",
 )
 WIDE_LABELS: tuple[str, ...] = (*LETTERS, *LOWER_LETTERS, *GREEK_LABELS, *BPE_SUBWORD_LABELS)
+# First 229 single-token 2-letter uppercase codes in Qwen3.5's BPE vocabulary; prefixed with A..Z
+# to form 255 uppercase option keys for saif-di-v1 while keeping indices 0..25 identical (A..Z).
+SAIF_TWO_LETTER_LABELS: tuple[str, ...] = (
+    "AA",
+    "AB",
+    "AC",
+    "AD",
+    "AE",
+    "AF",
+    "AG",
+    "AH",
+    "AI",
+    "AJ",
+    "AK",
+    "AL",
+    "AM",
+    "AN",
+    "AO",
+    "AP",
+    "AQ",
+    "AR",
+    "AS",
+    "AT",
+    "AU",
+    "AV",
+    "AW",
+    "AX",
+    "AY",
+    "AZ",
+    "BA",
+    "BB",
+    "BC",
+    "BD",
+    "BE",
+    "BF",
+    "BG",
+    "BH",
+    "BI",
+    "BJ",
+    "BK",
+    "BL",
+    "BM",
+    "BN",
+    "BO",
+    "BP",
+    "BR",
+    "BS",
+    "BT",
+    "BU",
+    "BV",
+    "BW",
+    "BX",
+    "BY",
+    "CA",
+    "CB",
+    "CC",
+    "CD",
+    "CE",
+    "CF",
+    "CG",
+    "CH",
+    "CI",
+    "CK",
+    "CL",
+    "CM",
+    "CN",
+    "CO",
+    "CP",
+    "CR",
+    "CS",
+    "CT",
+    "CU",
+    "CV",
+    "CW",
+    "CX",
+    "CY",
+    "DA",
+    "DB",
+    "DC",
+    "DD",
+    "DE",
+    "DF",
+    "DG",
+    "DH",
+    "DI",
+    "DJ",
+    "DK",
+    "DL",
+    "DM",
+    "DN",
+    "DO",
+    "DP",
+    "DR",
+    "DS",
+    "DT",
+    "DU",
+    "DV",
+    "DW",
+    "DX",
+    "DY",
+    "EA",
+    "EB",
+    "EC",
+    "ED",
+    "EE",
+    "EF",
+    "EG",
+    "EH",
+    "EI",
+    "EK",
+    "EL",
+    "EM",
+    "EN",
+    "EO",
+    "EP",
+    "EQ",
+    "ER",
+    "ES",
+    "ET",
+    "EU",
+    "EV",
+    "EW",
+    "EX",
+    "EZ",
+    "FA",
+    "FB",
+    "FC",
+    "FD",
+    "FE",
+    "FF",
+    "FG",
+    "FH",
+    "FI",
+    "FK",
+    "FL",
+    "FM",
+    "FN",
+    "FO",
+    "FP",
+    "FR",
+    "FS",
+    "FT",
+    "FU",
+    "FW",
+    "FX",
+    "FY",
+    "GA",
+    "GB",
+    "GC",
+    "GD",
+    "GE",
+    "GF",
+    "GG",
+    "GH",
+    "GI",
+    "GL",
+    "GM",
+    "GN",
+    "GO",
+    "GP",
+    "GR",
+    "GS",
+    "GT",
+    "GU",
+    "GV",
+    "GW",
+    "GX",
+    "GY",
+    "HA",
+    "HB",
+    "HC",
+    "HD",
+    "HE",
+    "HF",
+    "HG",
+    "HH",
+    "HI",
+    "HK",
+    "HL",
+    "HM",
+    "HN",
+    "HO",
+    "HP",
+    "HQ",
+    "HR",
+    "HS",
+    "HT",
+    "HU",
+    "HV",
+    "HW",
+    "HX",
+    "HY",
+    "HZ",
+    "IA",
+    "IB",
+    "IC",
+    "ID",
+    "IE",
+    "IF",
+    "IG",
+    "IH",
+    "II",
+    "IJ",
+    "IK",
+    "IL",
+    "IM",
+    "IN",
+    "IO",
+    "IP",
+    "IQ",
+    "IR",
+    "IS",
+    "IT",
+    "IU",
+    "IV",
+    "IW",
+    "IX",
+    "IZ",
+    "JA",
+    "JB",
+    "JC",
+    "JD",
+    "JE",
+    "JI",
+    "JJ",
+    "JK",
+    "JM",
+    "JO",
+    "JP",
+    "JR",
+    "JS",
+    "JT",
+)
+SAIF_WIDE_LABELS: tuple[str, ...] = (*LETTERS, *SAIF_TWO_LETTER_LABELS)
 MAX_OPTIONS = len(WIDE_LABELS)
 
 
@@ -368,6 +602,25 @@ def build_label_readout(
     )
 
 
+def _build_backend_label_readout(
+    tokenizer: Any,
+    labels: tuple[str, ...],
+    label_prefix: str,
+    *,
+    allow_saif_fallback: bool = False,
+) -> LabelReadout:
+    """Build label readout, falling back gracefully only for synthetic test tokenizers."""
+    try:
+        return build_label_readout(tokenizer, labels, label_prefix)
+    except BackendError:
+        if not allow_saif_fallback:
+            raise
+        for fallback_pool in (WIDE_LABELS, tuple(LETTERS)):
+            with contextlib.suppress(BackendError):
+                return build_label_readout(tokenizer, fallback_pool, label_prefix)
+        raise
+
+
 def aggregate_group_logprobs(
     flat_logprobs: Sequence[float],
     groups: Sequence[Sequence[int]],
@@ -379,14 +632,18 @@ def aggregate_group_logprobs(
         width = len(group)
         if width == 1:
             scores.append(float(flat_logprobs[cursor]))
-        else:
-            chunk = flat_logprobs[cursor : cursor + width]
-            peak = max(chunk)
-            if not math.isfinite(peak):
-                scores.append(float(peak))
-            else:
-                scores.append(peak + math.log(math.fsum(math.exp(v - peak) for v in chunk)))
+            cursor += 1
+            continue
+        chunk = flat_logprobs[cursor : cursor + width]
         cursor += width
+        if any(math.isnan(v) for v in chunk):
+            scores.append(float("nan"))
+            continue
+        peak = max(chunk)
+        if not math.isfinite(peak):
+            scores.append(float(peak))
+        else:
+            scores.append(peak + math.log(math.fsum(math.exp(v - peak) for v in chunk)))
     return scores
 
 
@@ -562,7 +819,12 @@ def validate_reread_options(
 
 def _softmax_probs(log_scores: Sequence[float]) -> list[float]:
     """Numerically stable softmax over active option log-probabilities."""
+    if any(math.isnan(v) or v == float("inf") for v in log_scores):
+        return [float("nan")] * len(log_scores)
     peak = max(log_scores)
+    if peak == float("-inf"):
+        uniform = 1.0 / len(log_scores)
+        return [uniform] * len(log_scores)
     exps = [math.exp(score - peak) for score in log_scores]
     total = math.fsum(exps)
     if not math.isfinite(total) or total <= 0.0:
@@ -585,6 +847,10 @@ def _average_reread_logprobs(
     scores_second: Sequence[float],
 ) -> list[float]:
     """Average two reads' probability distributions and return clamped log-scores."""
+    if not (
+        all(math.isfinite(v) for v in scores_first) and all(math.isfinite(v) for v in scores_second)
+    ):
+        return [float("nan")] * len(scores_first)
     p_first = _softmax_probs(scores_first)
     p_second = _softmax_probs(scores_second)
     return [
@@ -630,6 +896,35 @@ def _is_recurrent_module(path: str, module: Any) -> bool:
         return True
     cls_name = type(module).__name__.lower()
     return any(tag in cls_name for tag in _RECURRENT_CLASS_TAGS)
+
+
+def _transformers_version_tuple(version: Any) -> tuple[int, int]:
+    """Extract ``(major, minor)`` from a ``transformers.__version__`` string."""
+    parts = str(version or "").split(".")
+    parsed: list[int] = []
+    for part in parts[:2]:
+        digits = ""
+        for ch in part:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if not digits:
+            return (0, 0)
+        parsed.append(int(digits))
+    return (parsed[0], parsed[1]) if len(parsed) == 2 else (0, 0)
+
+
+def _resolve_cache_kwarg(model: Any) -> str:
+    """Return ``'cache'`` once ``past_key_values`` is removed, else ``'past_key_values'``."""
+    target = getattr(model, "forward", model)
+    try:
+        params = inspect.signature(target).parameters
+    except (TypeError, ValueError):
+        return "past_key_values"
+    if "cache" in params and "past_key_values" not in params:
+        return "cache"
+    return "past_key_values"
 
 
 def _accepts_logits_to_keep(model: Any) -> bool:
@@ -906,16 +1201,18 @@ def _clone_hybrid_cache(cache: Any) -> Any:
 
 
 class DecoderBackend:
-    """Score options by their letter's next-token log-probability after a cached state.
+    """Score options by their label's next-token log-probability after a cached state.
 
     Requests are grouped by identical rendered state. Each group encodes its
     state once; each question then extends and rewinds that cache. Booleans
     are a fixed three-way question (true / unknown / false) so the backend
     implements statement scoring with the same [entailment, neutral,
     contradiction] contract as the NLI adapters, though a small decoder is a
-    weaker verifier than an NLI encoder. Options are labelled A-Z, so a
-    question has at most 26. ``permutations`` averages the letter
-    log-probabilities over rotated option orders to reduce position bias.
+    weaker verifier than an NLI encoder. Options are labelled from a 255-entry
+    single-token pool (``WIDE_LABELS`` by default, or ``SAIF_WIDE_LABELS`` under
+    ``saif-di-v1``), so a question has at most 255 options in one pass.
+    ``permutations`` averages label log-probabilities over balanced option
+    orders to reduce position bias.
     """
 
     label_prefix = ""
@@ -965,7 +1262,9 @@ class DecoderBackend:
             raise BackendError("template must be 'default' or 'short'.")
         if precision is not None and precision not in {"float32", "float16", "bfloat16"}:
             raise BackendError("precision must be float32, float16, or bfloat16.")
-        resolved_labels = tuple(WIDE_LABELS if labels is None else labels)
+        self._default_saif_labels = labels is None and prompt_format == "saif-di-v1"
+        default_pool = SAIF_WIDE_LABELS if self._default_saif_labels else WIDE_LABELS
+        resolved_labels = tuple(default_pool if labels is None else labels)
         if not resolved_labels or len(set(resolved_labels)) != len(resolved_labels):
             raise BackendError("Option labels must be non-empty and unique.")
         resolved_perms, resolved_cutoff = validate_order_options(
@@ -977,6 +1276,8 @@ class DecoderBackend:
             raise BackendError(
                 "Custom model_path is unsupported; the checkpoint identity is pinned."
             )
+        if precision is None and device != "auto":
+            precision = default_precision(device)
         if label_prefix is not None:
             self.label_prefix = label_prefix
         self.labels = resolved_labels
@@ -999,6 +1300,7 @@ class DecoderBackend:
         self._tokenizer: Any = None
         self._torch: Any = None
         self._supports_logits_to_keep = False
+        self._cache_kwarg: str | None = None
         self._letter_ids: list[int] = []
         self._readout: LabelReadout | None = None
         self._active_counts: list[int] | None = None
@@ -1016,6 +1318,9 @@ class DecoderBackend:
         self._fitted_prefix_text: str = ""
         self._fitted_state: str = ""
         self._fitted_questions: list[str] = []
+        self._last_group_prefix_ids: list[int] = []
+        self._last_group_cache: Any = None
+        self._last_group_use_two_way: bool = False
         self._share_prefix: bool = False
         self._lock = threading.RLock()
         self._truncated_states = 0
@@ -1108,10 +1413,15 @@ class DecoderBackend:
                     if conditional
                     else AutoModelForCausalLM
                 )
+                dtype_val = getattr(torch, self.precision)
+                tf_ver = _transformers_version_tuple(getattr(transformers, "__version__", ""))
+                dtype_kwarg = (
+                    {"dtype": dtype_val} if tf_ver >= (4, 56) else {"torch_dtype": dtype_val}
+                )
                 model = loader_cls.from_pretrained(
                     self.model_id,
                     use_safetensors=True,
-                    dtype=getattr(torch, self.precision),
+                    **dtype_kwarg,
                     **options,
                 )
                 if (
@@ -1130,7 +1440,12 @@ class DecoderBackend:
                 for marker in ("<|im_start|>", "<|im_end|>"):
                     if tokenizer.convert_tokens_to_ids(marker) in (None, unknown):
                         raise BackendError(f"Checkpoint tokenizer lacks the {marker} chat marker.")
-                readout = build_label_readout(tokenizer, self.labels, self.label_prefix)
+                readout = _build_backend_label_readout(
+                    tokenizer,
+                    self.labels,
+                    self.label_prefix,
+                    allow_saif_fallback=self._default_saif_labels,
+                )
             except BackendError:
                 raise
             except Exception as exc:
@@ -1140,8 +1455,11 @@ class DecoderBackend:
                     "check inference dependencies and try device='cpu'. "
                     f"Cause: {type(exc).__name__}: {exc}"
                 ) from exc
+            self.labels = readout.labels
+            self.max_options = len(self.labels)
             self._tokenizer, self._torch = tokenizer, torch
             self._supports_logits_to_keep = _accepts_logits_to_keep(model)
+            self._cache_kwarg = _resolve_cache_kwarg(model)
             self._readout = readout
             self._letter_ids = list(readout.primary_ids)
             self._model = model
@@ -1178,7 +1496,7 @@ class DecoderBackend:
                 f"<|im_start|>user\nState:\n{body}\n\n"
             )
         if self.prompt_format == "cygnet-trimmed-v2":
-            trimmed = safe_state.rstrip()
+            trimmed = safe_state.strip()
             body = f"{trimmed}\n\n" if trimmed else ""
             return f"<|im_start|>system\n{DECISION_SYSTEM_V2}<|im_end|>\n<|im_start|>user\n{body}"
         if self.prompt_format == "record-question-options-v1":
@@ -1257,7 +1575,9 @@ class DecoderBackend:
         torch = self._torch
         ids = torch.tensor([prefix_ids], device=self.device)
         with torch.inference_mode():
-            return self._model(input_ids=ids, use_cache=True).past_key_values
+            out = self._model(input_ids=ids, use_cache=True)
+            cache = getattr(out, "cache", None)
+            return cache if cache is not None else out.past_key_values
 
     def _two_way_letter_logprobs(
         self,
@@ -1293,22 +1613,33 @@ class DecoderBackend:
         groups, flat_ids = self._option_token_groups(active)
         is_hybrid = _is_hybrid_cache(cache)
         active_cache = _clone_hybrid_cache(cache) if is_hybrid else cache
-        kwargs: dict[str, Any] = {"past_key_values": active_cache, "use_cache": True}
+        cache_kwarg = self._cache_kwarg or _resolve_cache_kwarg(self._model)
+        self._cache_kwarg = cache_kwarg
+        kwargs: dict[str, Any] = {cache_kwarg: active_cache, "use_cache": True}
         if self._supports_logits_to_keep:
             kwargs["logits_to_keep"] = 1
+        out_cache = active_cache
         try:
             with torch.inference_mode():
-                logits = self._model(input_ids=ids, **kwargs).logits
+                out = self._model(input_ids=ids, **kwargs)
+                ret_cache = getattr(out, "cache", None)
+                if ret_cache is None:
+                    ret_cache = getattr(out, "past_key_values", None)
+                if ret_cache is not None:
+                    out_cache = ret_cache
+                logits = out.logits
                 logprobs = torch.log_softmax(logits[0, -1].float(), dim=-1)
                 selected = logprobs[torch.tensor(flat_ids, device=logprobs.device)]
                 flat_values = [float(value) for value in selected.cpu().tolist()]
                 return aggregate_group_logprobs(flat_values, groups)
         finally:
             if not is_hybrid and cache is not None:
-                try:
-                    cache.crop(prefix_length)
-                except ValueError:
-                    cache.crop(-len(suffix_ids))
+                target_cache = cache if hasattr(cache, "crop") else out_cache
+                if target_cache is not None and hasattr(target_cache, "crop"):
+                    try:
+                        target_cache.crop(prefix_length)
+                    except ValueError:
+                        target_cache.crop(-len(suffix_ids))
 
     def _doubled_prompt_text(self, prefix_text: str, suffix_text: str) -> str:
         """Build the trained conditional re-read prompt with the user turn written twice."""
@@ -1382,6 +1713,100 @@ class DecoderBackend:
             "Cannot fit input without losing the question, options, or reserved state."
         )
 
+    def _score_reread_suffixes(
+        self,
+        suffixes_to_double: list[str],
+        count: int | None,
+        *,
+        prefix_ids: list[int],
+        cache: Any,
+        item_use_two_way: bool,
+    ) -> tuple[list[list[float]], int, Any] | None:
+        """Score one or more doubled suffixes symmetrically in the active attention mode."""
+        doubled_texts = [
+            self._doubled_prompt_text(self._fitted_prefix_text, suf) for suf in suffixes_to_double
+        ]
+        if item_use_two_way:
+            doubled_ids_list = [self._encode(dt) for dt in doubled_texts]
+            if any(
+                len(d_ids) > self.max_length or len(d_ids) > TWO_WAY_MAX_TOKENS
+                for d_ids in doubled_ids_list
+            ):
+                return None
+            reread_rows = [
+                self._two_way_letter_logprobs(d_ids, count) for d_ids in doubled_ids_list
+            ]
+            return reread_rows, sum(len(d_ids) for d_ids in doubled_ids_list), cache
+
+        plan: list[tuple[bool, list[int]]] = []
+        for dt in doubled_texts:
+            if dt.startswith(self._fitted_prefix_text):
+                d_suf = self._encode(dt[len(self._fitted_prefix_text) :])
+                if len(prefix_ids) + len(d_suf) > self.max_length:
+                    return None
+                plan.append((True, d_suf))
+            else:
+                d_full = self._encode(dt)
+                if len(d_full) > self.max_length:
+                    return None
+                plan.append((False, d_full))
+
+        custom_one_way = "_letter_logprobs" in self.__dict__
+        reread_rows = []
+        reread_tokens = 0
+        for uses_prefix_cache, token_ids in plan:
+            if uses_prefix_cache:
+                if cache is None:
+                    cache = self._prefix_cache(prefix_ids)
+                if custom_one_way:
+                    raw = self._letter_logprobs(cache, len(prefix_ids), token_ids)
+                    scores = raw[:count] if count is not None else raw
+                else:
+                    scores = self._letter_logprobs(cache, len(prefix_ids), token_ids, count)
+                reread_tokens += len(token_ids)
+            else:
+                temp_cache = self._prefix_cache(token_ids[:-1])
+                if custom_one_way:
+                    raw = self._letter_logprobs(temp_cache, len(token_ids) - 1, token_ids[-1:])
+                    scores = raw[:count] if count is not None else raw
+                else:
+                    scores = self._letter_logprobs(
+                        temp_cache, len(token_ids) - 1, token_ids[-1:], count
+                    )
+                reread_tokens += len(token_ids)
+            reread_rows.append(scores)
+        return reread_rows, reread_tokens, cache
+
+    def _clear_group_runtime_state(self) -> None:
+        self._last_group_prefix_ids = []
+        self._last_group_cache = None
+        self._last_group_use_two_way = False
+
+    def _run_multi_order_reread(
+        self,
+        order_suffixes: list[str],
+        count: int,
+        order_prompt_tokens: list[int],
+    ) -> tuple[list[list[float]], int] | None:
+        """Evaluate doubled prompts across ``P >= 2`` option orders symmetrically."""
+        if not self._group_auto_handled or not order_suffixes:
+            return None
+        item_use_two_way = (
+            self._last_group_use_two_way and max(order_prompt_tokens) <= TWO_WAY_MAX_TOKENS
+        )
+        scored = self._score_reread_suffixes(
+            order_suffixes,
+            count,
+            prefix_ids=self._last_group_prefix_ids,
+            cache=self._last_group_cache,
+            item_use_two_way=item_use_two_way,
+        )
+        if scored is None:
+            return None
+        reread_rows, reread_tokens, updated_cache = scored
+        self._last_group_cache = updated_cache
+        return reread_rows, reread_tokens
+
     def _run_group(self, state_text: str, suffixes: list[str]) -> list[list[float]]:
         """Letter log-probabilities for every suffix over a state."""
         mode = self._active_truncation or self.truncation
@@ -1404,7 +1829,7 @@ class DecoderBackend:
                 )
             prefix_ids = self._fit_prefix(state_text, self.max_length - longest, truncation="error")
         else:
-            if longest >= self.max_length - MIN_STATE_TOKENS:
+            if longest >= self.max_length:
                 raise BackendError(
                     "Question and options are too long for max_length while preserving state. "
                     "Shorten them or raise max_length within the model's context limit."
@@ -1441,6 +1866,8 @@ class DecoderBackend:
             for idx, rev_ids in enumerate(rev_suffix_ids):
                 if rev_ids is None:
                     continue
+                if not all(math.isfinite(v) for v in rows[idx]):
+                    continue
                 if _top2_margin(rows[idx]) >= self.order_cutoff:
                     continue
                 count = counts[idx] if counts is not None else None
@@ -1465,54 +1892,51 @@ class DecoderBackend:
             for idx, row_first in enumerate(rows):
                 if eligible is not None and not eligible[idx]:
                     continue
-                if self._group_orders[idx] > 1:
+                if not all(math.isfinite(v) for v in row_first):
                     continue
-                if max(_softmax_probs(row_first)) >= self.reread_below:
+                probs_after_order = _softmax_probs(row_first)
+                if max(probs_after_order) >= self.reread_below:
                     continue
-                if self._group_prompt_tokens[idx] > self.reread_max_tokens:
+                rev_ids_item = rev_suffix_ids[idx]
+                rev_text_item = auto_reversals[idx] if auto_reversals is not None else None
+                if (
+                    self._group_orders[idx] == 2
+                    and rev_ids_item is not None
+                    and rev_text_item is not None
+                ):
+                    max_prompt_tok = max(
+                        self._group_prompt_tokens[idx], len(prefix_ids) + len(rev_ids_item)
+                    )
+                    sufs_to_double = [suffixes[idx], rev_text_item]
+                else:
+                    max_prompt_tok = self._group_prompt_tokens[idx]
+                    sufs_to_double = [suffixes[idx]]
+                if max_prompt_tok > self.reread_max_tokens:
                     continue
                 count = counts[idx] if counts is not None else None
-                doubled_text = self._doubled_prompt_text(self._fitted_prefix_text, suffixes[idx])
-                if self.two_way:
-                    doubled_ids = self._encode(doubled_text)
-                    if len(doubled_ids) > self.max_length or len(doubled_ids) > TWO_WAY_MAX_TOKENS:
-                        continue
-                    scores_second = self._two_way_letter_logprobs(doubled_ids, count)
-                    reread_tokens = len(doubled_ids)
-                elif doubled_text.startswith(self._fitted_prefix_text):
-                    if cache is None:
-                        cache = self._prefix_cache(prefix_ids)
-                    doubled_suffix_ids = self._encode(doubled_text[len(self._fitted_prefix_text) :])
-                    reread_tokens = len(prefix_ids) + len(doubled_suffix_ids)
-                    if reread_tokens > self.max_length:
-                        continue
-                    if custom_one_way:
-                        raw_second = self._letter_logprobs(
-                            cache, len(prefix_ids), doubled_suffix_ids
-                        )
-                        scores_second = raw_second[:count] if count is not None else raw_second
-                    else:
-                        scores_second = self._letter_logprobs(
-                            cache, len(prefix_ids), doubled_suffix_ids, count
-                        )
+                item_use_two_way = use_two_way and max_prompt_tok <= TWO_WAY_MAX_TOKENS
+                scored = self._score_reread_suffixes(
+                    sufs_to_double,
+                    count,
+                    prefix_ids=prefix_ids,
+                    cache=cache,
+                    item_use_two_way=item_use_two_way,
+                )
+                if scored is None:
+                    continue
+                reread_rows, reread_tokens, cache = scored
+                if len(reread_rows) == 2:
+                    scores_second = [
+                        0.5 * (a + b) for a, b in zip(reread_rows[0], reread_rows[1][::-1])
+                    ]
                 else:
-                    doubled_ids = self._encode(doubled_text)
-                    reread_tokens = len(doubled_ids)
-                    if reread_tokens > self.max_length:
-                        continue
-                    temp_cache = self._prefix_cache(doubled_ids[:-1])
-                    if custom_one_way:
-                        raw_second = self._letter_logprobs(
-                            temp_cache, len(doubled_ids) - 1, doubled_ids[-1:]
-                        )
-                        scores_second = raw_second[:count] if count is not None else raw_second
-                    else:
-                        scores_second = self._letter_logprobs(
-                            temp_cache, len(doubled_ids) - 1, doubled_ids[-1:], count
-                        )
+                    scores_second = reread_rows[0]
                 rows[idx] = _average_reread_logprobs(row_first, scores_second)
-                self._group_passes[idx] = 2
+                self._group_passes[idx] += len(sufs_to_double)
                 self._group_reread_tokens[idx] = reread_tokens
+        self._last_group_prefix_ids = prefix_ids
+        self._last_group_cache = cache
+        self._last_group_use_two_way = use_two_way
         return rows
 
     def _grouped(self, states: list[str]) -> dict[str, list[int]]:
@@ -1567,7 +1991,10 @@ class DecoderBackend:
         )
         rows = [self._prompt_ids(safe_state, q) for q in safe_questions]
         untruncated_max = max(map(len, rows))
-        if safe_reversals is not None and untruncated_max > self.max_length - 16:
+        max_option_count = max(self._active_counts) if self._active_counts else self.max_options
+        if safe_reversals is not None and (
+            mode == "error" or untruncated_max > self.max_length - max(32, 2 * max_option_count)
+        ):
             rev_max = max(
                 (len(self._prompt_ids(safe_state, r)) for r in safe_reversals if r is not None),
                 default=0,
@@ -1655,7 +2082,9 @@ class DecoderBackend:
         pending = [
             (pos, rev, suffix_counts[pos])
             for pos, rev in enumerate(auto_reversals)
-            if rev is not None and _top2_margin(rows[pos][: suffix_counts[pos]]) < self.order_cutoff
+            if rev is not None
+            and all(math.isfinite(v) for v in rows[pos][: suffix_counts[pos]])
+            and _top2_margin(rows[pos][: suffix_counts[pos]]) < self.order_cutoff
         ]
         if not pending:
             return
@@ -1721,20 +2150,20 @@ class DecoderBackend:
                 suffix_counts: list[int] = []
                 suffix_eligible: list[bool] = []
                 suffix_auto_reversals: list[str | None] = []
-                order_plans: list[list[tuple[int, ...]]] = []
+                order_plans: list[tuple[list[tuple[int, ...]], bool]] = []
                 for index in indexes:
                     req = requests[index]
                     texts = [self._escape(text) for text in self._candidates(req)]
                     question = self._escape(req.question)
                     count = len(texts)
                     orders, auto_rev = self._decision_order_plan(req, question, texts)
-                    order_plans.append(orders)
-                    can_reread = (
+                    is_reread_candidate = (
                         self.reread_below is not None
                         and not getattr(req, "_is_score", False)
-                        and len(orders) == 1
                         and not getattr(req, "images", None)
                     )
+                    order_plans.append((orders, is_reread_candidate and len(orders) > 1))
+                    can_reread = is_reread_candidate and len(orders) == 1
                     for order in orders:
                         permuted = [texts[opt_idx] for opt_idx in order]
                         suffixes.append(self._question_text(question, permuted))
@@ -1755,53 +2184,87 @@ class DecoderBackend:
                 self._group_shared_tokens = 0
                 self._group_auto_handled = False
                 try:
-                    rows = self._guard(lambda: self._run_group(state_text, suffixes))
-                finally:
-                    self._active_counts = None
-                    self._active_reread_eligible = None
-                    self._active_auto_reversals = None
-                    self._active_truncation = None
-                if has_auto and not self._group_auto_handled:
-                    self._fallback_auto_pass2(
-                        state_text, mode, rows, suffix_counts, suffix_auto_reversals
-                    )
-                group_was_truncated = self._group_truncated
-                group_passes = list(self._group_passes)
-                group_orders = list(self._group_orders)
-                group_reread_tokens = list(self._group_reread_tokens)
-                group_order_tokens = list(self._group_order_tokens)
-                group_prompt_tokens = list(self._group_prompt_tokens)
-                shared_tokens = self._group_shared_tokens
-                cursor = 0
-                for index, orders in zip(indexes, order_plans):
-                    self._last_truncated[index] = group_was_truncated
-                    count = len(requests[index].choices)
-                    totals = [0.0] * count
-                    passes_sum = 0
-                    orders_sum = 0
-                    reread_tok_sum = 0
-                    order_tok_sum = 0
-                    for ord_idx, order in enumerate(orders):
-                        row = rows[cursor]
-                        passes_sum += group_passes[cursor] if cursor < len(group_passes) else 1
-                        orders_sum += group_orders[cursor] if cursor < len(group_orders) else 1
-                        if cursor < len(group_reread_tokens):
-                            reread_tok_sum += group_reread_tokens[cursor]
-                        if cursor < len(group_order_tokens):
-                            order_tok_sum += group_order_tokens[cursor]
-                        if ord_idx > 0 and cursor < len(group_prompt_tokens):
-                            p_tok = group_prompt_tokens[cursor]
-                            if p_tok > 0:
+                    try:
+                        rows = self._guard(lambda: self._run_group(state_text, suffixes))
+                    finally:
+                        self._active_counts = None
+                        self._active_reread_eligible = None
+                        self._active_auto_reversals = None
+                        self._active_truncation = None
+                    if has_auto and not self._group_auto_handled:
+                        self._fallback_auto_pass2(
+                            state_text, mode, rows, suffix_counts, suffix_auto_reversals
+                        )
+                    group_was_truncated = self._group_truncated
+                    group_passes = list(self._group_passes)
+                    group_orders = list(self._group_orders)
+                    group_reread_tokens = list(self._group_reread_tokens)
+                    group_order_tokens = list(self._group_order_tokens)
+                    group_prompt_tokens = list(self._group_prompt_tokens)
+                    shared_tokens = self._group_shared_tokens
+                    cursor = 0
+                    for index, (orders, multi_reread) in zip(indexes, order_plans):
+                        self._last_truncated[index] = group_was_truncated
+                        count = len(requests[index].choices)
+                        start_cursor = cursor
+                        totals = [0.0] * count
+                        passes_sum = 0
+                        orders_sum = 0
+                        reread_tok_sum = 0
+                        order_tok_sum = 0
+                        order_prompt_toks: list[int] = []
+                        for ord_idx, order in enumerate(orders):
+                            row = rows[cursor]
+                            passes_sum += group_passes[cursor] if cursor < len(group_passes) else 1
+                            orders_sum += group_orders[cursor] if cursor < len(group_orders) else 1
+                            if cursor < len(group_reread_tokens):
+                                reread_tok_sum += group_reread_tokens[cursor]
+                            if cursor < len(group_order_tokens):
+                                order_tok_sum += group_order_tokens[cursor]
+                            p_tok = (
+                                group_prompt_tokens[cursor]
+                                if cursor < len(group_prompt_tokens)
+                                else 0
+                            )
+                            order_prompt_toks.append(p_tok)
+                            if ord_idx > 0 and p_tok > 0:
                                 use_tw = self.two_way and p_tok <= TWO_WAY_MAX_TOKENS
                                 order_tok_sum += p_tok if use_tw else max(0, p_tok - shared_tokens)
-                        cursor += 1
-                        for pos, opt_idx in enumerate(order):
-                            totals[opt_idx] += row[pos]
-                    self._last_passes[index] = passes_sum
-                    self._last_orders[index] = orders_sum
-                    self._last_reread_tokens[index] = reread_tok_sum
-                    self._last_order_tokens[index] = order_tok_sum
-                    results[index] = [total / len(orders) for total in totals]
+                            cursor += 1
+                            for pos, opt_idx in enumerate(order):
+                                totals[opt_idx] += row[pos]
+                        avg_scores = [total / len(orders) for total in totals]
+                        if (
+                            multi_reread
+                            and self.reread_below is not None
+                            and all(math.isfinite(v) for v in avg_scores)
+                            and max(_softmax_probs(avg_scores)) < self.reread_below
+                            and all(t > 0 for t in order_prompt_toks)
+                            and max(order_prompt_toks) <= self.reread_max_tokens
+                        ):
+                            order_sufs = suffixes[start_cursor:cursor]
+                            reread_out = self._guard(
+                                lambda _s=order_sufs, _c=count, _pt=order_prompt_toks: (
+                                    self._run_multi_order_reread(_s, _c, _pt)
+                                )
+                            )
+                            if reread_out is not None:
+                                reread_rows_2, reread_tok_2 = reread_out
+                                totals_2 = [0.0] * count
+                                for order, row_2 in zip(orders, reread_rows_2):
+                                    for pos, opt_idx in enumerate(order):
+                                        totals_2[opt_idx] += row_2[pos]
+                                avg_scores_2 = [total / len(orders) for total in totals_2]
+                                avg_scores = _average_reread_logprobs(avg_scores, avg_scores_2)
+                                passes_sum += len(orders)
+                                reread_tok_sum += reread_tok_2
+                        self._last_passes[index] = passes_sum
+                        self._last_orders[index] = orders_sum
+                        self._last_reread_tokens[index] = reread_tok_sum
+                        self._last_order_tokens[index] = order_tok_sum
+                        results[index] = avg_scores
+                finally:
+                    self._clear_group_runtime_state()
             self._warn_truncation("question and options")
             scores = [row for row in results if row is not None]
             if len(scores) != len(requests) or not all(
@@ -1847,6 +2310,7 @@ class DecoderBackend:
                         self._active_reread_eligible = None
                         self._active_truncation = None
                         self._share_prefix = False
+                        self._clear_group_runtime_state()
                     group_was_truncated = self._group_truncated
                     group_passes = list(self._group_passes)
                     group_reread_tokens = list(self._group_reread_tokens)
@@ -1890,6 +2354,7 @@ class DecoderBackend:
                         self._active_reread_eligible = None
                         self._active_truncation = None
                         self._share_prefix = False
+                        self._clear_group_runtime_state()
                     group_was_truncated = self._group_truncated
                     group_passes = list(self._group_passes)
                     group_reread_tokens = list(self._group_reread_tokens)
@@ -1959,19 +2424,21 @@ class DecoderBackend:
                         orders, auto_rev = self._decision_order_plan(req, question, texts)
                         if len(orders) > 1 or auto_rev is not None:
                             has_multi_order_choice = True
-                        can_reread = (
+                        is_reread_candidate = (
                             self.reread_below is not None
                             and not getattr(req, "_is_score", False)
-                            and len(orders) == 1
                             and not getattr(req, "images", None)
                         )
+                        can_reread = is_reread_candidate and len(orders) == 1
                         for order in orders:
                             permuted = [texts[opt_idx] for opt_idx in order]
                             suffixes.append(self._question_text(question, permuted))
                             suffix_counts.append(count)
                             suffix_eligible.append(can_reread)
                             suffix_auto_reversals.append(auto_rev)
-                        plan.append(("d", out_idx, count, orders))
+                        plan.append(
+                            ("d", out_idx, count, (orders, is_reread_candidate and len(orders) > 1))
+                        )
                     elif self.prompt_format is not None:
                         safe_q, safe_opts, true_first = decision_statement_spec(
                             req, self.prompt_format, self._escape
@@ -2013,84 +2480,126 @@ class DecoderBackend:
                     self.two_way and has_multi_order_choice
                 )
                 try:
-                    rows = self._guard(lambda: self._run_group(state_text, suffixes))
-                finally:
-                    self._active_counts = None
-                    self._active_reread_eligible = None
-                    self._active_auto_reversals = None
-                    self._active_truncation = None
-                    self._share_prefix = False
-                if has_auto and not self._group_auto_handled:
-                    self._fallback_auto_pass2(
-                        state_text, mode, rows, suffix_counts, suffix_auto_reversals
-                    )
-                group_was_truncated = self._group_truncated
-                group_passes = list(self._group_passes)
-                group_orders = list(self._group_orders)
-                group_reread_tokens = list(self._group_reread_tokens)
-                group_order_tokens = list(self._group_order_tokens)
-                group_prompt_tokens = list(self._group_prompt_tokens)
-                shared_tokens = self._group_shared_tokens
-                cursor = 0
-                for step_kind, out_idx, arg1, arg2 in plan:
-                    if step_kind == "d":
-                        self._last_truncated[out_idx] = group_was_truncated
-                        count = int(arg1)
-                        orders = arg2
-                        totals = [0.0] * count
-                        passes_sum = 0
-                        orders_sum = 0
-                        reread_tok_sum = 0
-                        order_tok_sum = 0
-                        for ord_idx, order in enumerate(orders):
-                            row = rows[cursor]
-                            passes_sum += group_passes[cursor] if cursor < len(group_passes) else 1
-                            orders_sum += group_orders[cursor] if cursor < len(group_orders) else 1
-                            if cursor < len(group_reread_tokens):
-                                reread_tok_sum += group_reread_tokens[cursor]
-                            if cursor < len(group_order_tokens):
-                                order_tok_sum += group_order_tokens[cursor]
-                            if ord_idx > 0 and cursor < len(group_prompt_tokens):
-                                p_tok = group_prompt_tokens[cursor]
-                                if p_tok > 0:
+                    try:
+                        rows = self._guard(lambda: self._run_group(state_text, suffixes))
+                    finally:
+                        self._active_counts = None
+                        self._active_reread_eligible = None
+                        self._active_auto_reversals = None
+                        self._active_truncation = None
+                        self._share_prefix = False
+                    if has_auto and not self._group_auto_handled:
+                        self._fallback_auto_pass2(
+                            state_text, mode, rows, suffix_counts, suffix_auto_reversals
+                        )
+                    group_was_truncated = self._group_truncated
+                    group_passes = list(self._group_passes)
+                    group_orders = list(self._group_orders)
+                    group_reread_tokens = list(self._group_reread_tokens)
+                    group_order_tokens = list(self._group_order_tokens)
+                    group_prompt_tokens = list(self._group_prompt_tokens)
+                    shared_tokens = self._group_shared_tokens
+                    cursor = 0
+                    for step_kind, out_idx, arg1, arg2 in plan:
+                        if step_kind == "d":
+                            self._last_truncated[out_idx] = group_was_truncated
+                            count = int(arg1)
+                            orders, multi_reread = arg2
+                            start_cursor = cursor
+                            totals = [0.0] * count
+                            passes_sum = 0
+                            orders_sum = 0
+                            reread_tok_sum = 0
+                            order_tok_sum = 0
+                            order_prompt_toks: list[int] = []
+                            for ord_idx, order in enumerate(orders):
+                                row = rows[cursor]
+                                passes_sum += (
+                                    group_passes[cursor] if cursor < len(group_passes) else 1
+                                )
+                                orders_sum += (
+                                    group_orders[cursor] if cursor < len(group_orders) else 1
+                                )
+                                if cursor < len(group_reread_tokens):
+                                    reread_tok_sum += group_reread_tokens[cursor]
+                                if cursor < len(group_order_tokens):
+                                    order_tok_sum += group_order_tokens[cursor]
+                                p_tok = (
+                                    group_prompt_tokens[cursor]
+                                    if cursor < len(group_prompt_tokens)
+                                    else 0
+                                )
+                                order_prompt_toks.append(p_tok)
+                                if ord_idx > 0 and p_tok > 0:
                                     use_tw = self.two_way and p_tok <= TWO_WAY_MAX_TOKENS
                                     order_tok_sum += (
                                         p_tok if use_tw else max(0, p_tok - shared_tokens)
                                     )
+                                cursor += 1
+                                for pos, opt_idx in enumerate(order):
+                                    totals[opt_idx] += row[pos]
+                            avg_scores = [total / len(orders) for total in totals]
+                            if (
+                                multi_reread
+                                and self.reread_below is not None
+                                and all(math.isfinite(v) for v in avg_scores)
+                                and max(_softmax_probs(avg_scores)) < self.reread_below
+                                and all(t > 0 for t in order_prompt_toks)
+                                and max(order_prompt_toks) <= self.reread_max_tokens
+                            ):
+                                order_sufs = suffixes[start_cursor:cursor]
+                                reread_out = self._guard(
+                                    lambda _s=order_sufs, _c=count, _pt=order_prompt_toks: (
+                                        self._run_multi_order_reread(_s, _c, _pt)
+                                    )
+                                )
+                                if reread_out is not None:
+                                    reread_rows_2, reread_tok_2 = reread_out
+                                    totals_2 = [0.0] * count
+                                    for order, row_2 in zip(orders, reread_rows_2):
+                                        for pos, opt_idx in enumerate(order):
+                                            totals_2[opt_idx] += row_2[pos]
+                                    avg_scores_2 = [total / len(orders) for total in totals_2]
+                                    avg_scores = _average_reread_logprobs(avg_scores, avg_scores_2)
+                                    passes_sum += len(orders)
+                                    reread_tok_sum += reread_tok_2
+                            self._last_passes[out_idx] = passes_sum
+                            self._last_orders[out_idx] = orders_sum
+                            self._last_reread_tokens[out_idx] = reread_tok_sum
+                            self._last_order_tokens[out_idx] = order_tok_sum
+                            d_results[out_idx] = avg_scores
+                        elif step_kind == "s_fmt":
+                            self._last_statement_truncated[out_idx] = group_was_truncated
+                            self._last_statement_passes[out_idx] = (
+                                group_passes[cursor] if cursor < len(group_passes) else 1
+                            )
+                            self._last_statement_reread_tokens[out_idx] = (
+                                group_reread_tokens[cursor]
+                                if cursor < len(group_reread_tokens)
+                                else 0
+                            )
+                            row = rows[cursor]
                             cursor += 1
-                            for pos, opt_idx in enumerate(order):
-                                totals[opt_idx] += row[pos]
-                        self._last_passes[out_idx] = passes_sum
-                        self._last_orders[out_idx] = orders_sum
-                        self._last_reread_tokens[out_idx] = reread_tok_sum
-                        self._last_order_tokens[out_idx] = order_tok_sum
-                        d_results[out_idx] = [total / len(orders) for total in totals]
-                    elif step_kind == "s_fmt":
-                        self._last_statement_truncated[out_idx] = group_was_truncated
-                        self._last_statement_passes[out_idx] = (
-                            group_passes[cursor] if cursor < len(group_passes) else 1
-                        )
-                        self._last_statement_reread_tokens[out_idx] = (
-                            group_reread_tokens[cursor] if cursor < len(group_reread_tokens) else 0
-                        )
-                        row = rows[cursor]
-                        cursor += 1
-                        s_results[out_idx] = (
-                            [row[0], DECISION_NO_UNKNOWN, row[1]]
-                            if arg1
-                            else [row[1], DECISION_NO_UNKNOWN, row[0]]
-                        )
-                    else:
-                        self._last_statement_truncated[out_idx] = group_was_truncated
-                        self._last_statement_passes[out_idx] = (
-                            group_passes[cursor] if cursor < len(group_passes) else 1
-                        )
-                        self._last_statement_reread_tokens[out_idx] = (
-                            group_reread_tokens[cursor] if cursor < len(group_reread_tokens) else 0
-                        )
-                        row = rows[cursor]
-                        cursor += 1
-                        s_results[out_idx] = row[: len(STATEMENT_OPTIONS)]
+                            s_results[out_idx] = (
+                                [row[0], DECISION_NO_UNKNOWN, row[1]]
+                                if arg1
+                                else [row[1], DECISION_NO_UNKNOWN, row[0]]
+                            )
+                        else:
+                            self._last_statement_truncated[out_idx] = group_was_truncated
+                            self._last_statement_passes[out_idx] = (
+                                group_passes[cursor] if cursor < len(group_passes) else 1
+                            )
+                            self._last_statement_reread_tokens[out_idx] = (
+                                group_reread_tokens[cursor]
+                                if cursor < len(group_reread_tokens)
+                                else 0
+                            )
+                            row = rows[cursor]
+                            cursor += 1
+                            s_results[out_idx] = row[: len(STATEMENT_OPTIONS)]
+                finally:
+                    self._clear_group_runtime_state()
             self._warn_truncation("question and options" if decisions else "statements")
             d_scores = [row for row in d_results if row is not None]
             s_scores = [row for row in s_results if row is not None]

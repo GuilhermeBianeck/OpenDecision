@@ -362,3 +362,48 @@ def test_partition_additivity_ideal_coherent_model_has_zero_gap():
     assert report["median_abs_gap"] == pytest.approx(0.0, abs=1e-9)
     assert report["max_abs_gap"] == pytest.approx(0.0, abs=1e-9)
     assert report["coherence_gain_vs_uniform"] == pytest.approx(1.0, abs=1e-9)
+
+
+def test_consistency_probes_strip_thresholds_accept_dicts_tiebreak_and_clamp_long_options():
+    from types import SimpleNamespace
+
+    from opendecision import ChoiceOption
+    from opendecision.consistency import _winner_label, appended_context_robustness
+
+    # 1. _winner_label breaks exact probability ties alphabetically, independent of dict key order.
+    res_zy = SimpleNamespace(choice=None, probabilities={"z_opt": 0.5, "a_opt": 0.5})
+    assert _winner_label(res_zy) == "a_opt"
+
+    # 2. Raw dict requests with extreme thresholds (abstain_threshold=0.99, margin_threshold=0.99,
+    # idk_cutoff=0.99) are normalized and stripped across all 4 choice probes.
+    long_a = ChoiceOption(label="A" * 4096, description="D" * 4096)
+    long_b = ChoiceOption(label="B" * 4096, description="E" * 4096)
+    long_c = ChoiceOption(label="C" * 4096, description="F" * 4096, is_fallback=True)
+    raw_requests = [
+        {
+            "state": "Ticket context.",
+            "question": "Route where?",
+            "choices": [long_a, long_b, long_c],
+            "abstain_threshold": 0.99,
+            "margin_threshold": 0.99,
+            "idk_cutoff": 0.99,
+        }
+    ]
+    pos_model = DecisionModel(backend=Positional())
+    ord_rep = order_invariance(pos_model, raw_requests, permutations=2, seed=0)
+    assert ord_rep["count"] == 1
+    # Without stripping abstain_threshold=0.99, every permutation would abstain (None == None -> 0.0)!
+    assert ord_rep["flip_rate"] == 1.0
+
+    uni_model = DecisionModel(backend=UniformChoices())
+    app_rep = appended_context_robustness(uni_model, raw_requests, seed=0)
+    assert app_rep["count"] == 1
+    assert app_rep["off_topic_flip_rate"] == 0.0
+
+    clone_rep = clone_stability(uni_model, raw_requests, seed=0)
+    assert clone_rep["count"] == 1
+    assert clone_rep["mean_clone_mass_error"] == pytest.approx(2 / 12)
+
+    part_rep = partition_additivity(uni_model, raw_requests, seed=0)
+    assert part_rep["count"] == 1
+    assert part_rep["mean_abs_gap"] == pytest.approx(1 / 6)

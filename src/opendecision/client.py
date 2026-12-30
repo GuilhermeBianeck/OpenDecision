@@ -83,6 +83,21 @@ class Client:
         """
         return self._request("/v1/decisions", request)
 
-    def ask(self, *, state: Any, questions: dict[str, Any]) -> dict[str, Any]:
+    def ask(
+        self,
+        *,
+        state: Any,
+        questions: dict[str, Any],
+        images: list[str] | None = None,
+        assets: dict[str, Any] | None = None,
+        truncation: str | None = None,
+    ) -> dict[str, Any]:
         """The native multi-question call, with abstention and raw scores."""
-        return self._request("/v1/ask", {"state": state, "questions": questions})
+        payload: dict[str, Any] = {"state": state, "questions": questions}
+        if images is not None:
+            payload["images"] = images
+        if assets is not None:
+            payload["assets"] = assets
+        if truncation is not None:
+            payload["truncation"] = truncation
+        return self._request("/v1/ask", payload)

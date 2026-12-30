@@ -41,6 +41,15 @@ DEFAULT_CONTROL_TOKENS: frozenset[str] = frozenset(
         "<|startoftext|>",
         "<|pad|>",
         "<|padding|>",
+        "<bos>",
+        "<eos>",
+        "<pad>",
+        "<unk>",
+        "<mask>",
+        "<s>",
+        "</s>",
+        "<start_of_turn>",
+        "<end_of_turn>",
         # Vision / multimodal placeholders and grounding delimiters
         "<|vision_start|>",
         "<|vision_end|>",
@@ -258,6 +267,13 @@ def collect_control_tokens(tokenizer: Any = None) -> frozenset[str]:
             "extra_special_tokens",
             "special_tokens_map",
             "special_tokens_map_extended",
+            "bos_token",
+            "eos_token",
+            "cls_token",
+            "sep_token",
+            "pad_token",
+            "unk_token",
+            "mask_token",
         ):
             if not _has_native_attr(layer, attr):
                 continue

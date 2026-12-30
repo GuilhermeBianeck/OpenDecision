@@ -16,8 +16,10 @@ files on consumer hardware, with full per-item prediction traces committed under
   - `lightning` (`Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit`): `3.15 GB` on
     `LocalLLaMA/typed-decisions`, `4.21 GB` on JevBench 231 (`4,096`-token
     two-way), `4.40 GB` up to `64k`-token inputs (`16,384`-token `head_tail`).
-  - `lightning_vision`: `4.02 GB` (4 questions/image; `logits_to_keep=1` bounds
-    vocabulary projection to `(1, 1, V)` instead of `(1, S, V)`).
+  - `lightning_vision`: `4.08 GB` (up to 8 offline images + named `assets` map
+    with `1.64 MP` first pass and `< 0.80` adaptive `3.28 MP` re-read;
+    `logits_to_keep=1` bounds vocabulary projection to `(1, 1, V)` instead of
+    `(1, S, V)`).
   - `saif` (`Ggabc/saif-2b-r3-mlx-4bit`): `1.79 GB` on
     `LocalLLaMA/typed-decisions`, `2.17 GB` at `4k` two-way, `2.31 GB` at `8k`,
     `2.41 GB` at `16k`.

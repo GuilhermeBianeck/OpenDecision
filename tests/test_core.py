@@ -6,8 +6,8 @@ from pydantic import ValidationError
 
 from opendecision import ChoiceOption, DecisionModel, DecisionRequest
 from opendecision.confidence import softmax
-from opendecision.errors import BackendError
-from opendecision.schemas import render_state
+from opendecision.errors import BackendError, InputTooLongError
+from opendecision.schemas import _render_fields, render_state
 
 
 class FixedBackend:
@@ -27,8 +27,9 @@ class FixedBackend:
 
 
 class StatementBackend(FixedBackend):
-    """Fixture returning fixed [entailment, neutral, contradiction] logits."""
+    """Fixture returning fixed 3-way NLI [entailment, neutral, contradiction] logits."""
 
+    family = "nli"
     supports_statements = True
 
     def __init__(self, logits=None):
@@ -389,3 +390,234 @@ def test_model_can_be_shared_between_threads():
             pool.map(lambda _: model.choose(state="", question="?", choices=["a", "b"]), range(20))
         )
     assert all(result.choice == "a" for result in results)
+
+
+def test_state_nesting_depth_guard_prevents_recursion_error():
+    # depth 0..64 succeeds (root dict + 64 nested sub-records); depth 65+ and 2,000 raise ValueError/ValidationError.
+    ok_dict: object = "leaf"
+    for _ in range(65):
+        ok_dict = {"k": ok_dict}
+    assert "leaf" in render_state(ok_dict)  # type: ignore[arg-type]
+
+    deep_66: object = "leaf"
+    for _ in range(66):
+        deep_66 = {"k": deep_66}
+    with pytest.raises(ValueError, match="state nesting exceeds 64 levels"):
+        render_state(deep_66)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="state nesting exceeds 64 levels"):
+        _render_fields({"k": "v"}, 65)
+
+    extreme_dict: object = "leaf"
+    for _ in range(2000):
+        extreme_dict = {"k": extreme_dict}
+    with pytest.raises(ValidationError, match="state nesting exceeds 64 levels"):
+        DecisionRequest(state=extreme_dict, question="q", choices=["a", "b"])  # type: ignore[arg-type]
+
+    extreme_list: object = "leaf"
+    for _ in range(2000):
+        extreme_list = [extreme_list]
+    with pytest.raises(ValidationError, match="state nesting exceeds 64 levels"):
+        DecisionRequest(state=extreme_list, question="q", choices=["a", "b"])  # type: ignore[arg-type]
+
+
+def test_unsupported_threshold_rejected_on_two_way_no_unknown_statement_backends():
+    class TwoWayStatementBackend(StatementBackend):
+        family = "decoder"
+
+    two_way_model = DecisionModel(backend=TwoWayStatementBackend([2.0, -1e4, -1.0]))
+    assert two_way_model.supports_statements is True
+    assert two_way_model.supports_unsupported is False
+    # Regular boolean without unsupported_threshold works cleanly:
+    assert two_way_model.boolean(state="s", question="claim").value is True
+    # Passing unsupported_threshold raises ValueError (HTTP 422) on boolean, multi_label, and ask:
+    with pytest.raises(ValueError, match="unsupported_threshold requires 3-way NLI"):
+        two_way_model.boolean(state="s", question="claim", unsupported_threshold=0.5)
+    with pytest.raises(ValueError, match="unsupported_threshold requires 3-way NLI"):
+        two_way_model.ask(
+            state="s",
+            questions={
+                "q1": {"type": "boolean", "statement": "claim", "unsupported_threshold": 0.5}
+            },
+        )
+
+
+def test_over_max_choices_raises_value_error_422_in_choose_and_ask():
+    class Cap255Backend(FixedBackend):
+        max_options = 255
+
+        def score_batch(self, requests):
+            return [[float(i) for i in range(len(r.choices))] for r in requests]
+
+    model = DecisionModel(backend=Cap255Backend())
+    assert model.max_choices == 255
+    choices_256 = [f"c_{i}" for i in range(256)]
+    with pytest.raises(
+        ValueError, match="accepts at most 255 choices in one pass; use choose_wide"
+    ):
+        model.choose(state="s", question="q", choices=choices_256)
+    with pytest.raises(
+        ValueError, match="accepts at most 255 choices in one pass; use choose_wide"
+    ):
+        model.ask(
+            state="s",
+            questions={"q": {"type": "choice", "question": "q", "choices": choices_256}},
+        )
+
+
+def test_choose_wide_preserves_canonical_and_explicit_fallback_and_accumulates_telemetry():
+    class RankedTelemetryBackend(FixedBackend):
+        max_options = 4
+
+        def __init__(self, *, weak_real: bool = False):
+            super().__init__()
+            self.weak_real = weak_real
+            self._last_truncated = []
+            self._last_passes = []
+            self._last_orders = []
+            self._last_reread_tokens = []
+            self._last_order_tokens = []
+
+        def score_batch(self, requests):
+            self.requests.extend(requests)
+            n = len(requests)
+            self._last_truncated = [True] * n
+            self._last_passes = [2] * n
+            self._last_orders = [2] * n
+            self._last_reread_tokens = [15] * n
+            self._last_order_tokens = [25] * n
+            out = []
+            for req in requests:
+                row = []
+                for lbl in req.labels:
+                    if lbl in {"I don't know", "fb_opt"}:
+                        row.append(-1.0 if self.weak_real else -5.0)
+                    elif self.weak_real:
+                        row.append(0.05 if lbl == "opt_08" else 0.0)
+                    else:
+                        # opt_08 is strongest (placed last so naive pool[:-1] deletion would drop it!)
+                        idx = int(lbl.split("_")[1])
+                        row.append(float(idx))
+                out.append(row)
+            return out
+
+    # 1. Strong real winner at tail position is NEVER deleted when explicit fallback re-enters final pool!
+    strong_backend = RankedTelemetryBackend(weak_real=False)
+    strong_model = DecisionModel(backend=strong_backend)
+    explicit_choices = [
+        ChoiceOption(label="fb_opt", is_fallback=True),
+        *[f"opt_{i:02d}" for i in range(9)],
+    ]
+    strong_res = strong_model.choose_wide(
+        state="s",
+        question="q?",
+        choices=explicit_choices,
+        idk_cutoff=0.50,
+    )
+    assert strong_res.choice == "opt_08"
+    assert "fb_opt" in strong_res.probabilities
+    assert "opt_08" in strong_res.probabilities
+    assert strong_res.metadata["truncated"] is True
+    assert strong_res.metadata["passes_per_decision"] > 2
+    assert strong_res.metadata["orders_evaluated"] > 2
+    assert strong_res.metadata["reread_input_tokens"] > 15
+    assert strong_res.metadata["order_averaging_input_tokens"] > 25
+
+    # 2. Canonical fallback ("I don't know") placed first is partitioned out before elimination
+    # and triggers in final round when real candidates are ambiguous!
+    weak_model = DecisionModel(backend=RankedTelemetryBackend(weak_real=True))
+    canonical_choices = ["I don't know", *[f"opt_{i:02d}" for i in range(9)]]
+    weak_res = weak_model.choose_wide(
+        state="ambiguous",
+        question="q?",
+        choices=canonical_choices,
+        idk_cutoff=0.80,
+    )
+    assert weak_res.choice == "I don't know"
+    assert weak_res.metadata["fallback_triggered"] is True
+    assert weak_res.metadata["fallback_source"] == "canonical_label"
+
+
+def test_task_routing_respects_platform_device_and_cuda_vram(monkeypatch):
+    from opendecision import api as api_mod
+    from opendecision import memory, registry
+
+    # 1. Apple Silicon + auto/mps -> MLX backend ("lightning")
+    monkeypatch.setattr(memory, "_detect_os", lambda: "Darwin")
+    monkeypatch.setattr("platform.machine", lambda: "arm64")
+    assert api_mod._select_task_backend("verification", "auto") == "lightning"
+    assert api_mod._select_task_backend("verification", "mps") == "lightning"
+    # Explicit device="cpu" even on Mac -> portable_backend ("base")
+    assert api_mod._select_task_backend("verification", "cpu") == "base"
+
+    # 2. Linux CPU (no CUDA) -> portable_backend
+    monkeypatch.setattr(memory, "_detect_os", lambda: "Linux")
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    monkeypatch.setattr(registry, "_cuda_available", lambda: False)
+    assert api_mod._select_task_backend("verification", "auto") == "base"
+    assert api_mod._select_task_backend("classification", "auto") == "largha"
+    assert api_mod._select_task_backend("rubric", "cpu") == "smart"
+
+    # 3. Linux CUDA with varying free VRAM
+    monkeypatch.setattr(registry, "_cuda_available", lambda: True)
+    monkeypatch.delenv("OPENDECISION_SKIP_MEMORY_CHECK", raising=False)
+
+    # 16 GB VRAM fits lightning_torch (10 GB)
+    monkeypatch.setattr(memory, "available_memory_bytes", lambda _dev="auto": 16_000_000_000)
+    assert api_mod._select_task_backend("verification", "auto") == "lightning"
+    assert api_mod._select_task_backend("verification", "cuda") == "lightning"
+
+    # 6 GB VRAM does NOT fit lightning_torch (10 GB -> falls back to "base"),
+    # DOES fit saif_torch (4.7 GB -> uses "saif" for ranking)!
+    monkeypatch.setattr(memory, "available_memory_bytes", lambda _dev="auto": 6_000_000_000)
+    assert api_mod._select_task_backend("verification", "cuda") == "base"
+    assert api_mod._select_task_backend("ranking", "cuda") == "saif"
+
+    # 3 GB VRAM does NOT fit saif_torch -> falls back to portable "largha"
+    monkeypatch.setattr(memory, "available_memory_bytes", lambda _dev="auto": 3_000_000_000)
+    assert api_mod._select_task_backend("ranking", "cuda") == "largha"
+
+
+def test_locate_truncation_forwarding_and_consistent_input_too_long_error():
+    from test_images import PNG_URI
+
+    class TruncAwareVisionBackend(FixedBackend):
+        supports_images = True
+
+        def __init__(self):
+            super().__init__()
+            self.locate_calls = []
+
+        def locate(self, state, target, image, *, truncation=None):
+            self.locate_calls.append((state, target, truncation))
+            return [0.1, 0.2, 0.3, 0.4], (100, 100), 12
+
+    vb = TruncAwareVisionBackend()
+    model = DecisionModel(backend=vb, truncation="prefix")
+    box = model.locate(state="desk scene", target="mug", image=PNG_URI)
+    assert box.found is True
+    assert vb.locate_calls[-1] == ("desk scene", "mug", "prefix")
+
+    model.locate(state="desk scene", target="mug", image=PNG_URI, truncation="head_tail")
+    assert vb.locate_calls[-1] == ("desk scene", "mug", "head_tail")
+
+    # Consistent InputTooLongError on (262_144, 2_097_152]-char states when mode == "error"
+    # across BOTH per-call truncation="error" AND model-level DecisionModel(..., truncation="error")!
+    oversized_strict = "x" * 300_000
+    strict_model = DecisionModel(backend=vb, truncation="error")
+    for m, kw in ((model, {"truncation": "error"}), (strict_model, {})):
+        with pytest.raises(InputTooLongError):
+            m.choose(state=oversized_strict, question="q", choices=["a", "b"], **kw)
+        with pytest.raises(InputTooLongError):
+            m.choose_wide(state=oversized_strict, question="q", choices=["a", "b", "c"], **kw)
+        with pytest.raises(InputTooLongError):
+            m.boolean(state=oversized_strict, question="claim", **kw)
+        with pytest.raises(InputTooLongError):
+            m.score(state=oversized_strict, question="rate", levels=["low", "high"], **kw)
+        with pytest.raises(InputTooLongError):
+            m.ask(
+                state=oversized_strict,
+                questions={"q": {"type": "choice", "question": "q", "choices": ["a", "b"]}},
+                **kw,
+            )
+        with pytest.raises(InputTooLongError):
+            m.locate(state=oversized_strict, target="mug", image=PNG_URI, **kw)

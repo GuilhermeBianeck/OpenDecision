@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 
 from opendecision.images import (
+    _ASSET_URI,
     MAX_IMAGES,
     AssetBinder,
     extract_images,
@@ -48,9 +49,13 @@ if TYPE_CHECKING:
 DECISIONS_PATH = "/v1/decisions"
 DECISIONS_MAX_BODY_BYTES = 33_554_432
 
-_IMAGE_BLOCK_TYPES = ("input_image", "image_url")
+_IMAGE_BLOCK_TYPES = ("input_image", "image_url", "image")
 _TEXT_BLOCK_TYPES = ("input_text", "text")
 _ALLOWED_IMAGE_DETAILS = frozenset({"auto", "low", "high", "original", None})
+_OFFLINE_URL_ERROR = (
+    "image URLs are not fetched: local inference makes no network requests; "
+    "send the image bytes as a base64 data URI"
+)
 
 
 def _prompt_text(value: Any, what: str) -> str:
@@ -101,9 +106,27 @@ def _validate_question_id(value: str) -> str:
     return value
 
 
+def _reject_remote_image_fields(block: dict[str, Any]) -> None:
+    for field in ("image_url", "image", "url"):
+        candidate = block.get(field)
+        if isinstance(candidate, str) and candidate.strip().lower().startswith(
+            ("http://", "https://")
+        ):
+            raise ValueError(_OFFLINE_URL_ERROR)
+        if isinstance(candidate, dict):
+            for sub in ("url", "data", "image_url"):
+                sub_val = candidate.get(sub)
+                if isinstance(sub_val, str) and sub_val.strip().lower().startswith(
+                    ("http://", "https://")
+                ):
+                    raise ValueError(_OFFLINE_URL_ERROR)
+
+
 def _extract_image_block_uri(
     block: dict[str, Any],
     binder: AssetBinder | None = None,
+    *,
+    bind: bool = True,
 ) -> tuple[str, bool]:
     """Return ``(uri_or_placeholder, already_bound_placeholder)`` for an image content block."""
     kind = block.get("type")
@@ -111,23 +134,49 @@ def _extract_image_block_uri(
         if binder is None:
             _, extracted = extract_images(block)
             return extracted[0], False
+        if not bind:
+            from opendecision.images import _asset_key_from_part
+
+            ref = _asset_key_from_part(block)
+            if ref not in binder.resolved:
+                raise ValueError(f"unknown image asset {ref!r}")
+            return "", True
         return binder.walk(block), True
-    unknown = set(block) - {"type", "image_url", "detail"}
+
+    _reject_remote_image_fields(block)
+    if kind == "image":
+        allowed_top = {"type", "image", "image_url", "url", "detail"}
+        payload_keys = [k for k in ("image", "image_url", "url") if block.get(k) is not None]
+    else:
+        allowed_top = {"type", "image_url", "detail"}
+        payload_keys = ["image_url"] if "image_url" in block else []
+
+    unknown = set(block) - allowed_top
     if unknown:
-        raise ValueError(f"unknown fields on {kind!r} block: {', '.join(sorted(unknown))}")
+        raise ValueError(
+            f"unknown fields on {kind!r} block: {', '.join(sorted(str(k) for k in unknown))}"
+        )
     detail = block.get("detail")
     if detail not in _ALLOWED_IMAGE_DETAILS:
         raise ValueError("image detail must be auto, low, high, or original")
-    raw_field = block.get("image_url")
+    if len(payload_keys) != 1:
+        raise ValueError(f"{kind!r} block requires a string image_url or {{'url': ...}}")
+    raw_field = block[payload_keys[0]]
     if isinstance(raw_field, str):
         raw_url = raw_field
     elif isinstance(raw_field, dict):
-        inner_unknown = set(raw_field) - {"url", "detail"}
+        allowed_inner = {"url", "data", "detail"} if kind == "image" else {"url", "detail"}
+        inner_unknown = set(raw_field) - allowed_inner
         if inner_unknown:
-            raise ValueError(f"unknown fields on image_url: {', '.join(sorted(inner_unknown))}")
+            raise ValueError(
+                f"unknown fields on {payload_keys[0]}: "
+                f"{', '.join(sorted(str(k) for k in inner_unknown))}"
+            )
         if raw_field.get("detail") not in _ALLOWED_IMAGE_DETAILS:
             raise ValueError("image detail must be auto, low, high, or original")
-        url_val = raw_field.get("url")
+        url_val = (
+            raw_field.get("url", raw_field.get("data")) if kind == "image" else raw_field.get("url")
+        )
         if not isinstance(url_val, str):
             raise ValueError("image_url.url must be a string")
         raw_url = url_val
@@ -136,14 +185,21 @@ def _extract_image_block_uri(
 
     stripped = raw_url.strip()
     if stripped.lower().startswith(("http://", "https://")):
-        raise ValueError(
-            "image URLs are not fetched: local inference makes no network requests; "
-            "send the image bytes as a base64 data URI"
-        )
+        raise ValueError(_OFFLINE_URL_ERROR)
     if binder is not None:
-        bound_placeholder = binder.resolve_explicit_image_ref(stripped)
-        if bound_placeholder is not None:
-            return bound_placeholder, True
+        if not bind:
+            asset_match = _ASSET_URI.match(stripped)
+            if asset_match:
+                ref = asset_match.group(1)
+                if ref not in binder.resolved:
+                    raise ValueError(f"unknown image asset {ref!r}")
+                return "", True
+            if stripped in binder.resolved:
+                return "", True
+        else:
+            bound_placeholder = binder.resolve_explicit_image_ref(stripped)
+            if bound_placeholder is not None:
+                return bound_placeholder, True
     _, extracted = extract_images("", [stripped])
     return extracted[0], False
 
@@ -184,16 +240,35 @@ def _parse_content_blocks(
 
 
 def _check_nested_image_blocks(value: Any, binder: AssetBinder | None = None) -> None:
-    stack = [value]
+    stack: list[tuple[Any, int]] = [(value, 0)]
     while stack:
-        current = stack.pop()
+        current, depth = stack.pop()
         if isinstance(current, dict):
-            if current.get("type") in _IMAGE_BLOCK_TYPES and "image_url" in current:
-                _extract_image_block_uri(current, binder=binder)
+            if depth >= 64:
+                raise ValueError("JSON nesting exceeds 64 levels")
+            if current.get("type") in _IMAGE_BLOCK_TYPES:
+                _extract_image_block_uri(current, binder=binder, bind=False)
             else:
-                stack.extend(current.values())
+                stack.extend((child, depth + 1) for child in current.values())
         elif isinstance(current, list):
-            stack.extend(current)
+            if depth >= 64:
+                raise ValueError("JSON nesting exceeds 64 levels")
+            stack.extend((child, depth + 1) for child in current)
+
+
+def _is_single_content_block(inp: dict[str, Any]) -> bool:
+    kind = inp.get("type")
+    if kind in ("asset", "image_asset"):
+        return True
+    if kind in _TEXT_BLOCK_TYPES:
+        return set(inp) <= {"type", "text"} and "text" in inp
+    if kind in ("input_image", "image_url"):
+        return set(inp) <= {"type", "image_url", "detail"} and "image_url" in inp
+    if kind == "image":
+        return set(inp) <= {"type", "image", "image_url", "url", "detail"} and any(
+            k in inp for k in ("image", "image_url", "url")
+        )
+    return False
 
 
 def _is_content_block_list(items: list[Any]) -> bool:
@@ -206,12 +281,7 @@ def _is_content_block_list(items: list[Any]) -> bool:
         for item in items
     ):
         return True
-    return all(
-        isinstance(item, dict)
-        and item.get("type") in (*_TEXT_BLOCK_TYPES, *_IMAGE_BLOCK_TYPES)
-        and set(item) <= {"type", "text", "image_url", "detail"}
-        for item in items
-    )
+    return all(isinstance(item, dict) and _is_single_content_block(item) for item in items)
 
 
 def _is_message_list(items: list[Any]) -> bool:
@@ -247,17 +317,13 @@ def _normalize_input(
         return state, images
 
     if isinstance(inp, dict):
-        if (
-            inp.get("type") in (*_TEXT_BLOCK_TYPES, *_IMAGE_BLOCK_TYPES)
-            and set(inp) <= {"type", "text", "image_url", "detail"}
-            and ("text" in inp or "image_url" in inp)
-        ) or inp.get("type") in ("asset", "image_asset"):
+        if _is_single_content_block(inp):
             text = _parse_content_blocks([inp], images, binder=binder)
             if len(images) > MAX_IMAGES:
                 raise ValueError(f"at most {MAX_IMAGES} images per request; got {len(images)}")
             return text, images
+        _check_nested_image_blocks(inp, binder=binder)
         bound_dict = binder.walk(inp) if binder is not None else inp
-        _check_nested_image_blocks(bound_dict)
         lifted = _lift_with_shared_images(bound_dict, images)
         try:
             render_state(lifted)
@@ -297,8 +363,8 @@ def _normalize_input(
             bound_list = [binder.text(item) for item in inp] if binder is not None else inp
             lifted = _lift_with_shared_images(bound_list, images)
             return lifted, images
+        _check_nested_image_blocks(inp, binder=binder)
         bound_list = binder.walk(inp) if binder is not None else inp
-        _check_nested_image_blocks(bound_list)
         lifted = _lift_with_shared_images(bound_list, images)
         return render(lifted), images
 
@@ -536,7 +602,10 @@ def _parse_rubric(raw: Any) -> tuple[list[str], int]:
                 desc_text = _prompt_text(desc, f"score rubric {key!r}")
                 levels.append(f"{key}: {desc_text}")
         offset = 0
-        if all(k.lstrip("-").isdigit() for k in raw_keys):
+        if all(
+            k.isascii() and (k.isdigit() or (k.startswith("-") and k[1:].isdigit()))
+            for k in raw_keys
+        ):
             parsed_ints = [int(k) for k in raw_keys]
             if parsed_ints == list(range(parsed_ints[0], parsed_ints[0] + len(parsed_ints))):
                 offset = parsed_ints[0]
@@ -611,8 +680,11 @@ def _bind_openai_question(question: OpenAIQuestion, binder: AssetBinder) -> Open
         for opt in question.options:
             if isinstance(opt, str):
                 bound_opt = binder.text(opt)
-                changed = changed or (bound_opt != opt)
-                new_opts.append(bound_opt)
+                if bound_opt != opt:
+                    changed = True
+                    new_opts.append(OpenAIChoiceOption(id=opt, description=bound_opt))
+                else:
+                    new_opts.append(opt)
             else:
                 new_desc = None if opt.description is None else binder.text(opt.description)
                 new_not_for = None if opt.not_for is None else binder.text(opt.not_for)
@@ -720,12 +792,7 @@ class OpenAIDecisionsRequest(PublicModel):
                 raise ValueError(f"duplicate question id {question.id!r}")
             seen_ids.add(question.id)
         has_assets = self.assets is not None
-        raw_assets = (
-            {k: v.model_dump(exclude_none=True) for k, v in self.assets.items()}
-            if self.assets is not None
-            else {}
-        )
-        resolved = resolve_assets(raw_assets) if has_assets else {}
+        resolved = resolve_assets(self.assets) if has_assets else {}
         binder = AssetBinder(resolved, has_assets_field=has_assets)
         state, images = _normalize_input(self.input, binder=binder)
         if has_assets:
@@ -867,12 +934,17 @@ def _decision_id(
     state: StateValue,
     images: list[str],
     questions: list[OpenAIQuestion],
+    *,
+    idk_cutoff: float | None = None,
+    truncation: TruncationMode | None = None,
 ) -> str:
     canonical = json.dumps(
         {
             "model": model_id,
             "state": render_state(state),
             "images": [hashlib.sha256(img.encode("ascii")).hexdigest()[:16] for img in images],
+            "idk_cutoff": idk_cutoff,
+            "truncation": truncation,
             "questions": [
                 {
                     **q.model_dump(exclude_none=True),
@@ -921,7 +993,14 @@ def answer(engine: DecisionModel, request: OpenAIDecisionsRequest) -> OpenAIDeci
 
     model_id = engine.backend.model_id
     return OpenAIDecisionsResponse(
-        id=_decision_id(model_id, request.state, request.images, request.questions),
+        id=_decision_id(
+            model_id,
+            request.state,
+            request.images,
+            request.questions,
+            idk_cutoff=request.idk_cutoff,
+            truncation=request.truncation,
+        ),
         model=model_id,
         answers=[_to_openai_answer(spec, results[spec.id]) for spec in request.questions],
         usage=OpenAIDecisionsUsage(

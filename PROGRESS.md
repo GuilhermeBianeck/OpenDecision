@@ -1,6 +1,6 @@
 # OpenDecision progress
 
-Updated 30 December 2026 (`v0.3.0` wave `M6`–`M9` verified evidence; `0.2.0` and pre-`0.2.0` baselines retained below as historical records).
+Updated 30 December 2026 (`v0.3.0` wave `M6`–`M9` + post-`0.3.0` `M10` verified evidence; `0.2.0` and pre-`0.2.0` baselines retained below as historical records).
 
 ## `v0.3.0` summary (`M6`–`M9`, 16 GB Apple M5)
 
@@ -19,7 +19,7 @@ and 5-probe probabilistic coherence + public benchmark suites — all within the
 | Decoupled `v0.3` test ECE (pooled / verif) | **0.0158** / **0.0151** (`0.1067` raw) | **0.0227** / `0.0394` | `0.0965` / `0.1370` (`0.1555` raw) | `0.0934` / **0.0385** (`0.3642` in `v0.2`) | [calibration.md](docs/calibration.md) |
 | Warm `p50` latency (`core.jsonl` / JevBench / TD 5-q) | `80.8 ms` / `109.4 ms` / `501.4 ms` | **36.5 ms** / **46.9 ms** / **221.2 ms** | **13.2 ms** / **21.9 ms** / **203.3 ms** (`22.6 ms` ONNX) | `12.5 ms` / — / — | [reports/README.md](benchmarks/reports/README.md) |
 | Negation gap `\|p(X)+p(not X)-1\|` (`n=99`) | **0.030** (`0.010` 2-way, `98 %`–`100 %`) | `0.064` (`0.008` 2-way, `93.9 %`–`100 %`) | `0.334` (`4.0 %`) | `0.104` (`86.9 %`) | [consistency.md](docs/consistency.md) |
-| Option-order flip rate (`n=352`, 3 orders) | `5.7 %` (`0.6 %` at `K=2`) | **2.3 %** | **0.0 %** | **0.0 %** | [consistency.md](docs/consistency.md) |
+| Option-order flip rate (`n=352`, 3 orders) | `5.7 %` (**0.28 %** w/ `auto` @ `86.1 ms` p50) | **2.3 %** | **0.0 %** | **0.0 %** | [consistency.md](docs/consistency.md) |
 | Unsupported opinion flip rate (`n=352`) | **1.1 %** (`0.9 %` follow) | **7.4 %** (`7.1 %` follow) | `91.8 %` | `78.4 %` | [consistency.md](docs/consistency.md) |
 | Clone mass error (`0.1517` uniform baseline) | **0.0264** (`1.7 %` flips) | **0.0275** (`2.8 %` flips) | `0.2053` (`34.7 %` flips) | `0.1412` (`12.5 %` flips) | [consistency.md](docs/consistency.md) |
 | Partition-additivity gap (`n=160`, `0.1462` unif) | **0.0664** (`+54.6 %` vs unif) | **0.0667** (`+54.4 %` vs unif) | `0.1712` (`-17.1 %`) | **0.0560** (`+61.7 %` vs unif) | [consistency.md](docs/consistency.md) |
@@ -63,10 +63,16 @@ Key architectural & statistical milestones delivered in `M6`–`M9`:
   and `partition_additivity` (`1/6 = 0.1667` uniform baselines) to
   `opendecision consistency`, committed full `LocalLLaMA/typed-decisions`
   (`2,000` decisions) and JevBench `231` JSON + Markdown reports, and documented
-  full reproducibility in [docs/submissions.md](docs/submissions.md). The
-  `v0.3.0` dependency-free CI test baseline is **456 passed, 25 skipped** (`82 %`
-  line coverage across `6,515` statements on Python 3.10, 3.12, and 3.13, plus 6
-  TypeScript build and client contract tests).
+  full reproducibility in [docs/submissions.md](docs/submissions.md).
+- **Post-`0.3.0` `M10` wave (`#56`, `#57`, `#62`, `#63`):** Added opt-in
+  conditional prefill re-reading (`--reread-below`, `reread_max_tokens=2000`,
+  `processed_input_tokens`), balanced Latin-square option rotations and
+  `--order-averaging auto` (`0.28 %` order flips at `86.1 ms` warm `p50`,
+  `0.9551` test accuracy on `lightning`), OpenAI `POST /v1/decisions` +
+  `.decisions()` across Python and TypeScript clients, and named image `assets`
+  reference maps with deduplication, an `8`-image `1.64 MP` first-pass budget,
+  and memory-guarded `< 0.80` adaptive `3.28 MP` re-reading within `4.08 GB`
+  peak Metal memory.
 
 ## Completed
 
@@ -348,10 +354,12 @@ point, and a detector is not a security boundary.
 
 ## Remaining work
 
-Milestones `M6`–`M9` shipped in `v0.3.0` (30 December 2026); the deferred `M10`
-backlog (`v0.4+`) is tracked in
-[docs/ecosystem-requirements.md](docs/ecosystem-requirements.md) under
-[Master Epic #76](https://github.com/GuilhermeBianeck/OpenDecision/issues/76).
+Milestones `M6`–`M9` shipped in `v0.3.0` (30 December 2026) and `M10` (`#56`,
+`#57`, `#62`, `#63`) shipped on `main`; remaining `v0.4+` directions (Tier-2
+`>16 GB` checkpoints, CoreML, dynamic server batching, and independent
+deployment corpora) are tracked in
+[docs/ecosystem-requirements.md](docs/ecosystem-requirements.md) and
+[docs/roadmap.md](docs/roadmap.md).
 
 ## Deviations from the master specification
 

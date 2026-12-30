@@ -50,11 +50,26 @@ def test_large_requests_are_sent_compressed(client):
 
 
 def test_native_ask_and_health(client):
+    from test_images import PNG_B64
+
     assert client.health()["status"] == "ok"
     answers = client.ask(
-        state="s", questions={"q": {"type": "boolean", "statement": "It is true."}}
+        state="s",
+        questions={"q": {"type": "boolean", "statement": "It is true."}},
+        truncation="prefix",
     )
     assert answers["q"]["type"] == "boolean"
+    assert answers["q"]["decision"]["metadata"]["truncation"] == "prefix"
+
+    # Optional images / assets parameters are serialized on /v1/ask (demo refuses images with 422):
+    with pytest.raises(OpenDecisionHTTPError) as exc_info:
+        client.ask(
+            state="See [IMG_1]",
+            questions={"q": {"type": "boolean", "statement": "Visible."}},
+            assets={"IMG_1": {"type": "image", "format": "png", "data_base64": PNG_B64}},
+        )
+    assert exc_info.value.status == 422
+    assert "lightning_vision" in str(exc_info.value.body)
 
 
 def test_errors_keep_the_server_detail(client):

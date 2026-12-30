@@ -120,13 +120,24 @@ def classification_metrics(records: list[dict[str, Any]], bins: int = 10) -> dic
         )
     auc_groups = []
     for vocabulary, subset in sorted(vocabularies.items()):
+        declared_fallbacks = {
+            meta["fallback_choice"]
+            for r in subset
+            if isinstance((meta := r.get("metadata")), dict)
+            and isinstance(meta.get("fallback_choice"), str)
+        }
+        eval_labels = [
+            label
+            for label in vocabulary
+            if not (label in declared_fallbacks and not any(r["target"] == label for r in subset))
+        ]
         aucs = [
             binary_auroc(
                 [r["target"] == label for r in subset], [r["probabilities"][label] for r in subset]
             )
-            for label in vocabulary
+            for label in eval_labels
         ]
-        valid = all(value is not None for value in aucs)
+        valid = bool(aucs) and all(value is not None for value in aucs)
         auc_groups.append(
             {
                 "choices": list(vocabulary),

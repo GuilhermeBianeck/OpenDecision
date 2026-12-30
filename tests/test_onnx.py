@@ -113,6 +113,14 @@ def test_read_manifest_accepts_all_audited_encoder_sources(tmp_path, source_name
             lambda m: m.update(readout={"mode": "sequence_classification", "family": "largha"}),
             "largha_marker_head",
         ),
+        (
+            lambda m: m.pop("readout", None),
+            "largha_marker_head",
+        ),
+        (
+            lambda m: m["readout"].pop("temperatures", None),
+            "temperatures",
+        ),
     ],
 )
 def test_read_manifest_rejects_invalid_or_tampered_metadata(tmp_path, mutate, err_match):
@@ -143,6 +151,142 @@ def test_onnx_load_rejects_tampered_file_and_symlink_before_inference(tmp_path):
     sym_backend = create_backend("onnx", model_path=str(sym_dir))
     with pytest.raises(BackendError, match="integrity check failed for config.json"):
         sym_backend.load()
+
+
+def test_onnx_load_rejects_unexpected_files_symlinks_and_checks_cpu_memory(tmp_path, monkeypatch):
+    from opendecision import memory
+
+    # 1. Unexpected unmanifested regular file in artifact root (including rl_agent_config.json).
+    extra_dir = tmp_path / "extra-root"
+    _write_dummy_artifact(extra_dir, source_name="largha")
+    (extra_dir / "rl_agent_config.json").write_text(json.dumps({"temperature": [9.9, 9.9, 9.9]}))
+    with pytest.raises(BackendError, match="Unexpected unmanifested file.*rl_agent_config.json"):
+        create_backend("onnx", model_path=str(extra_dir)).load()
+
+    # 2. Unexpected broken symlink in artifact root.
+    broken_sym_dir = tmp_path / "broken-sym"
+    _write_dummy_artifact(broken_sym_dir, source_name="tiny")
+    (broken_sym_dir / "dangling.json").symlink_to(tmp_path / "does-not-exist.json")
+    with pytest.raises(BackendError, match="Unexpected unmanifested file.*dangling.json"):
+        create_backend("onnx", model_path=str(broken_sym_dir)).load()
+
+    # 3. Unexpected file inside tokenizer/ subfolder.
+    sub_dir = tmp_path / "extra-tokenizer-sub"
+    _write_dummy_artifact(sub_dir, source_name="largha")
+    (sub_dir / "tokenizer").mkdir()
+    (sub_dir / "tokenizer" / "tokenizer.json").write_text("{}")
+    with pytest.raises(
+        BackendError, match="Unexpected unmanifested file.*tokenizer/tokenizer.json"
+    ):
+        create_backend("onnx", model_path=str(sub_dir)).load()
+
+    # 4. CPU memory check runs before InferenceSession creation.
+    mem_dir = tmp_path / "low-mem"
+    _write_dummy_artifact(mem_dir, source_name="tiny")
+    monkeypatch.delenv("OPENDECISION_SKIP_MEMORY_CHECK", raising=False)
+    monkeypatch.setattr(memory, "available_bytes", lambda: 1)
+    with pytest.raises(BackendError, match="Not enough free memory to load tiny"):
+        create_backend("onnx", model_path=str(mem_dir)).load()
+
+
+def test_onnx_score_mixed_holds_lock_and_accumulates_truncation_counts(tmp_path):
+    from opendecision.schemas import DecisionRequest, StatementRequest
+
+    art_dir = tmp_path / "nli-mixed"
+    _write_dummy_artifact(art_dir, source_name="tiny")
+    backend = OnnxBackend(model_path=str(art_dir), max_length=48)
+
+    class FakeSeries:
+        def __init__(self, values: list[float]) -> None:
+            self._values = values
+
+        def astype(self, _dtype: object) -> FakeSeries:
+            return self
+
+        def tolist(self) -> list[float]:
+            return self._values
+
+    class FakeMatrix:
+        def __init__(self, rows: list[list[float]]) -> None:
+            self._rows = rows
+
+        def __getitem__(self, key: tuple[object, int]) -> FakeSeries:
+            _, col = key
+            return FakeSeries([float(r[col]) for r in self._rows])
+
+    class WordNpTokenizer:
+        pad_token_id = 0
+
+        def encode(self, text, **kwargs):
+            return text.split()
+
+        def decode(self, ids, **kwargs):
+            return " ".join(ids)
+
+        def __call__(self, text, text_pair=None, **kwargs):
+            if isinstance(text, str):
+                return {"input_ids": text.split() + (text_pair or "").split() + ["SEP"]}
+            return {"input_ids": [[0] * 4 for _ in range(len(text))]}
+
+    class FakeSession:
+        def run(self, _outputs, inputs):
+            n = len(inputs["input_ids"])
+            return [FakeMatrix([[1.5, -0.5, -1.0] for _ in range(n)])]
+
+    class TrackingRLock:
+        def __init__(self) -> None:
+            self.depth = 0
+            self.enter_events = 0
+            self.max_depth = 0
+
+        def __enter__(self) -> TrackingRLock:
+            self.depth += 1
+            self.enter_events += 1
+            self.max_depth = max(self.max_depth, self.depth)
+            return self
+
+        def __exit__(self, *exc_info: object) -> None:
+            self.depth -= 1
+
+    backend._tokenizer = WordNpTokenizer()
+    backend._model = FakeSession()
+    backend._input_names = {"input_ids"}
+    backend._entailment_index = 0
+    backend._neutral_index = 1
+    backend._contradiction_index = 2
+    tracker = TrackingRLock()
+    backend._lock = tracker  # type: ignore[assignment]
+
+    # Empty score_mixed acquires outer lock and resets truncation state cleanly.
+    assert backend.score_mixed([], []) == ([], [])
+    assert tracker.enter_events == 1 and tracker.depth == 0
+
+    long_state = " ".join(f"tok{i}" for i in range(120))
+    short_state = "short clean state"
+
+    # Case 1: truncated decision (2 candidates) + untruncated statement (0) -> count stays 2!
+    tracker.enter_events = 0
+    tracker.max_depth = 0
+    with pytest.warns(UserWarning, match="State truncated for 2"):
+        d_rows, s_rows = backend.score_mixed(
+            [DecisionRequest(state=long_state, question="Which?", choices=["yes", "no"])],
+            [StatementRequest(state=short_state, statement="claim holds")],
+        )
+    assert len(d_rows) == 1 and len(s_rows) == 1
+    assert tracker.max_depth >= 2  # outer score_mixed lock held across inner score_batch/statements
+    assert backend._last_truncated == [True]
+    assert backend._last_statement_truncated == [False]
+    assert backend.metadata["truncated_candidates"] == 2
+
+    # Case 2: truncated decision (2 candidates) + truncated statement (1) -> accumulated to 3!
+    with pytest.warns(UserWarning):
+        backend.score_mixed(
+            [DecisionRequest(state=long_state, question="Which?", choices=["yes", "no"])],
+            [StatementRequest(state=long_state, statement="claim holds")],
+        )
+    assert backend._last_truncated == [True]
+    assert backend._last_statement_truncated == [True]
+    assert backend.metadata["truncated_candidates"] == 3
 
 
 def _write_toy_wordlevel_tokenizer(tok_dir: Path) -> None:
@@ -377,3 +521,130 @@ def test_end_to_end_toy_modernbert_largha_and_nli_onnx_export_and_parity(tmp_pat
         ).encode()
     ).hexdigest()
     assert manifest["artifact_sha256"] == expected_sha
+
+
+def test_export_onnx_copies_all_tokenizer_artifacts_refuses_dirty_dir_and_consolidates_external_data(
+    tmp_path, monkeypatch
+):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    pytest.importorskip("safetensors")
+    onnx = pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    import export_onnx
+    from transformers import ModernBertConfig, ModernBertForSequenceClassification
+
+    snap = tmp_path / "full-tok-snap"
+    snap.mkdir()
+    _write_toy_wordlevel_tokenizer(snap / "tokenizer")
+    # Populate optional JSON and non-JSON tokenizer/config artifacts across root and subfolders.
+    (snap / "rl_agent_config.json").write_text(json.dumps({"head_layers": 2}))
+    for json_extra in ("special_tokens_map.json", "added_tokens.json", "vocab.json"):
+        (snap / "tokenizer" / json_extra).write_text("{}")
+    for raw_extra in ("spm.model", "sentencepiece.bpe.model", "merges.txt", "vocab.txt"):
+        (snap / "tokenizer" / raw_extra).write_text(f"payload-{raw_extra}")
+
+    # Verify _copy_tokenizer_and_configs copies all 11 artifacts directly.
+    copy_probe = tmp_path / "copy-probe"
+    copy_probe.mkdir()
+    (snap / "encoder").mkdir()
+    (snap / "encoder" / "config.json").write_text(json.dumps({"model_type": "modernbert"}))
+    copied_map = export_onnx._copy_tokenizer_and_configs(snap, copy_probe)
+    for expected_art in (
+        "config.json",
+        "rl_agent_config.json",
+        "tokenizer_config.json",
+        "tokenizer.json",
+        "special_tokens_map.json",
+        "added_tokens.json",
+        "spm.model",
+        "sentencepiece.bpe.model",
+        "vocab.json",
+        "merges.txt",
+        "vocab.txt",
+    ):
+        assert expected_art in copied_map and (copy_probe / expected_art).is_file()
+
+    nli_cfg = ModernBertConfig(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        local_attention=8,
+        global_attn_every_n_layers=2,
+        max_position_embeddings=512,
+        pad_token_id=0,
+        eos_token_id=1,
+        bos_token_id=2,
+        cls_token_id=2,
+        sep_token_id=1,
+        mask_token_id=4,
+        num_labels=3,
+        id2label={0: "entailment", 1: "neutral", 2: "contradiction"},
+        label2id={"entailment": 0, "neutral": 1, "contradiction": 2},
+        reference_compile=False,
+    )
+    ModernBertForSequenceClassification(nli_cfg).eval().save_pretrained(
+        str(snap), safe_serialization=True
+    )
+
+    # 1. Refuses exporting into a non-empty directory with unmanifested leftover files.
+    dirty_out = tmp_path / "dirty-out"
+    dirty_out.mkdir()
+    (dirty_out / "leftover.bin").write_bytes(b"stale")
+    with pytest.raises(ValueError, match="unmanifested"):
+        export_onnx.export("base", dirty_out, snapshot_dir=snap)
+
+    # 2. Simulate >2 GiB external tensor scatter during torch.onnx.export and verify consolidation
+    #    into a single model.onnx.data + complete manifest hashing of all 11 config/tokenizer files.
+    real_torch_export = torch.onnx.export
+
+    def scattered_torch_export(*args, **kwargs):
+        result = real_torch_export(*args, **kwargs)
+        onnx_file = Path(args[2])
+        loaded = onnx.load(str(onnx_file))
+        onnx_file.unlink()
+        onnx.save_model(
+            loaded,
+            str(onnx_file),
+            save_as_external_data=True,
+            all_tensors_to_one_file=False,
+            size_threshold=0,
+        )
+        return result
+
+    monkeypatch.setattr(torch.onnx, "export", scattered_torch_export)
+    clean_out = tmp_path / "consolidated-out"
+    manifest = export_onnx.export("base", clean_out, snapshot_dir=snap)
+
+    assert "model.onnx" in manifest["files"]
+    assert "model.onnx.data" in manifest["files"]
+    for artifact_name in (
+        "config.json",
+        "rl_agent_config.json",
+        "tokenizer_config.json",
+        "tokenizer.json",
+        "special_tokens_map.json",
+        "added_tokens.json",
+        "spm.model",
+        "sentencepiece.bpe.model",
+        "vocab.json",
+        "merges.txt",
+        "vocab.txt",
+    ):
+        assert artifact_name in manifest["files"], artifact_name
+
+    # Every file on disk (except opendecision-manifest.json) is in manifest["files"]; zero scatter files left!
+    disk_files = {p.name for p in clean_out.iterdir()} - {"opendecision-manifest.json"}
+    assert disk_files == set(manifest["files"].keys())
+
+    # Consolidated artifact loads and scores cleanly through OnnxBackend.
+    dm = DecisionModel("onnx", model_path=str(clean_out), device="cpu", calibration=False)
+    res = dm.choose(
+        state="The account has a duplicate payment.",
+        question="Which team?",
+        choices=["billing", "technical"],
+    )
+    assert res.choice in {"billing", "technical"}
+    assert dm.backend.metadata["model_file_size_bytes"] > (clean_out / "model.onnx").stat().st_size

@@ -39,6 +39,14 @@ Documentation = "https://github.com/GuilhermeBianeck/OpenDecision/tree/main/docs
 [tool.hatch.build.targets.wheel]
 packages = ["src/opendecision"]
 
+[tool.hatch.build.targets.sdist]
+exclude = [
+  "/.github",
+  "/benchmarks/reports",
+  "/docker",
+  "/packages",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["integration: requires explicitly downloaded model weights", "slow: long-running measurement"]

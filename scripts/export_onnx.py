@@ -15,10 +15,24 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+TOKENIZER_ARTIFACTS: tuple[str, ...] = (
+    "tokenizer_config.json",
+    "tokenizer.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "spm.model",
+    "sentencepiece.bpe.model",
+    "vocab.json",
+    "merges.txt",
+    "vocab.txt",
+)
 
 
 def _sha256(path: Path) -> str:
@@ -30,7 +44,7 @@ def _sha256(path: Path) -> str:
 
 
 def _copy_tokenizer_and_configs(snapshot: Path, output: Path) -> dict[str, Path]:
-    """Copy root/subfolder config and tokenizer JSONs into a flat ONNX artifact dir."""
+    """Copy root/subfolder config and tokenizer artifacts into a flat ONNX artifact dir."""
     copied: dict[str, Path] = {}
     cfg_src = snapshot / "config.json"
     if not cfg_src.is_file():
@@ -44,17 +58,99 @@ def _copy_tokenizer_and_configs(snapshot: Path, output: Path) -> dict[str, Path]
         shutil.copy2(rl_cfg, output / "rl_agent_config.json")
         copied["rl_agent_config.json"] = output / "rl_agent_config.json"
 
-    for filename in (
-        "tokenizer_config.json",
-        "tokenizer.json",
-        "special_tokens_map.json",
-    ):
+    for filename in TOKENIZER_ARTIFACTS:
         for candidate in (snapshot / filename, snapshot / "tokenizer" / filename):
             if candidate.is_file():
                 shutil.copy2(candidate, output / filename)
                 copied[filename] = output / filename
                 break
     return copied
+
+
+def _prepare_output_directory(output: Path) -> None:
+    """Ensure ``output`` has no unmanifested leftover files before export begins."""
+    if not output.exists():
+        output.mkdir(parents=True, exist_ok=True)
+        return
+    if not output.is_dir() or output.is_symlink():
+        raise ValueError(f"Output path {output} must be a regular directory.")
+    entries = list(output.iterdir())
+    if not entries:
+        return
+    manifest_file = output / "opendecision-manifest.json"
+    if not manifest_file.is_file() or manifest_file.is_symlink():
+        raise ValueError(
+            f"Output directory {output} already exists and contains unmanifested files; "
+            "export into an empty directory."
+        )
+    try:
+        prev = json.loads(manifest_file.read_text(encoding="utf-8"))
+        prev_files = prev.get("files")
+        if not isinstance(prev_files, dict):
+            raise ValueError("invalid previous manifest files")
+    except (OSError, ValueError, TypeError) as exc:
+        raise ValueError(
+            f"Output directory {output} contains an invalid manifest; export into an empty directory."
+        ) from exc
+    allowed_prev = {"opendecision-manifest.json", *prev_files.keys()}
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_file() or entry.name not in allowed_prev:
+            raise ValueError(
+                f"Output directory {output} contains unmanifested entry {entry.name!r}; "
+                "export into an empty directory."
+            )
+    for entry in entries:
+        entry.unlink()
+
+
+def _iter_graph_tensors(graph: Any) -> Iterator[Any]:
+    """Yield every TensorProto inside ``graph`` and any nested subgraphs."""
+    import onnx
+
+    yield from graph.initializer
+    for sparse in graph.sparse_initializer:
+        yield sparse.values
+        yield sparse.indices
+    for node in graph.node:
+        for attr in node.attribute:
+            if attr.type == onnx.AttributeProto.TENSOR:
+                yield attr.t
+            elif attr.type == onnx.AttributeProto.TENSORS:
+                yield from attr.tensors
+            elif attr.type == onnx.AttributeProto.GRAPH:
+                yield from _iter_graph_tensors(attr.g)
+            elif attr.type == onnx.AttributeProto.GRAPHS:
+                for subgraph in attr.graphs:
+                    yield from _iter_graph_tensors(subgraph)
+
+
+def _consolidate_external_data(output: Path, onnx_path: Path) -> None:
+    """Consolidate external ONNX tensor scatter files (>2 GiB models) into ``model.onnx.data``."""
+    import onnx
+    from onnx.external_data_helper import uses_external_data
+
+    proto = onnx.load(str(onnx_path), load_external_data=False)
+    has_external = any(uses_external_data(t) for t in _iter_graph_tensors(proto.graph))
+    scatter_files = [
+        entry
+        for entry in output.iterdir()
+        if entry.name != onnx_path.name and entry.is_file() and not entry.is_symlink()
+    ]
+    if not has_external:
+        for stale in scatter_files:
+            stale.unlink()
+        return
+    full_model = onnx.load(str(onnx_path), load_external_data=True)
+    onnx_path.unlink()
+    for scatter in scatter_files:
+        scatter.unlink()
+    onnx.save_model(
+        full_model,
+        str(onnx_path),
+        save_as_external_data=True,
+        all_tensors_to_one_file=True,
+        location="model.onnx.data",
+    )
 
 
 def export(
@@ -99,18 +195,33 @@ def export(
         from huggingface_hub import snapshot_download
 
         allow_patterns = (
-            LARGHA_ALLOW_PATTERNS
+            [*LARGHA_ALLOW_PATTERNS, "added_tokens.json", "tokenizer/added_tokens.json"]
             if family == "largha"
             else [
                 "config.json",
+                "encoder/config.json",
+                "rl_agent_config.json",
                 "tokenizer.json",
                 "tokenizer_config.json",
                 "special_tokens_map.json",
+                "added_tokens.json",
                 "vocab.json",
+                "vocab.txt",
                 "merges.txt",
                 "spm.model",
                 "sentencepiece.bpe.model",
+                "tokenizer/tokenizer.json",
+                "tokenizer/tokenizer_config.json",
+                "tokenizer/special_tokens_map.json",
+                "tokenizer/added_tokens.json",
+                "tokenizer/vocab.json",
+                "tokenizer/vocab.txt",
+                "tokenizer/merges.txt",
+                "tokenizer/spm.model",
+                "tokenizer/sentencepiece.bpe.model",
                 "model.safetensors",
+                "model-*.safetensors",
+                "model.safetensors.index.json",
                 "README.md",
             ]
         )
@@ -124,7 +235,7 @@ def export(
         )
 
     output = output.expanduser().resolve()
-    output.mkdir(parents=True, exist_ok=True)
+    _prepare_output_directory(output)
     onnx_path = output / "model.onnx"
 
     if family == "largha":
@@ -232,28 +343,48 @@ def export(
             "family": family,
         }
 
+    _consolidate_external_data(output, onnx_path)
+
     if precision == "int8-dynamic":
         try:
             from onnxruntime.quantization import QuantType, quantize_dynamic
         except ImportError as exc:
             raise RuntimeError("Install onnxruntime to create an INT8 artifact") from exc
         quantized = output / "model.int8.onnx"
-        quantize_dynamic(str(onnx_path), str(quantized), weight_type=QuantType.QInt8)
+        quant_kwargs: dict[str, Any] = {"weight_type": QuantType.QInt8}
+        if (
+            output / "model.onnx.data"
+        ).is_file() and "use_external_data_format" in inspect.signature(
+            quantize_dynamic
+        ).parameters:
+            quant_kwargs["use_external_data_format"] = True
+        quantize_dynamic(str(onnx_path), str(quantized), **quant_kwargs)
         onnx_path.unlink()
         for ext_name in ("model.onnx.data", "model.onnx_data"):
             ext_path = output / ext_name
             if ext_path.is_file():
                 ext_path.unlink()
         quantized.rename(onnx_path)
+        _consolidate_external_data(output, onnx_path)
 
-    copied = {"model.onnx": onnx_path}
-    for ext_name in ("model.onnx.data", "model.onnx_data"):
-        ext_path = output / ext_name
-        if ext_path.is_file():
-            copied[ext_name] = ext_path
-    copied.update(_copy_tokenizer_and_configs(snapshot, output))
+    copied = _copy_tokenizer_and_configs(snapshot, output)
+    expected_names = {"model.onnx", *copied.keys()}
+    if (output / "model.onnx.data").is_file():
+        expected_names.add("model.onnx.data")
 
-    files = {name: _sha256(path) for name, path in copied.items()}
+    files: dict[str, str] = {}
+    for entry in sorted(output.iterdir(), key=lambda p: p.name):
+        if entry.name == "opendecision-manifest.json":
+            continue
+        if entry.is_symlink() or not entry.is_file():
+            raise RuntimeError(
+                f"Unexpected non-regular file in ONNX export directory: {entry.name}"
+            )
+        if entry.name not in expected_names:
+            raise RuntimeError(
+                f"Refusing leftover unmanifested file in ONNX export directory: {entry.name}"
+            )
+        files[entry.name] = _sha256(entry)
     manifest: dict[str, Any] = {
         "format": "opendecision-onnx-v1",
         "source": {

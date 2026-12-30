@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from opendecision import ChoiceOption, DecisionModel
+from opendecision import ChoiceOption, DecisionModel, DecisionRequest
 from opendecision.backends.catalog import backend_options
 from opendecision.backends.decision_mlx import PREFILL, DecisionMLXBackend
 from opendecision.backends.decoder import (
@@ -450,11 +450,21 @@ def test_mlx_and_vision_backends_k255_single_pass_surface_variant_logsumexp(
     assert vision_res.choice == "opt_057"
     assert len(vision_res.probabilities) == 255
     assert math.fsum(vision_res.probabilities.values()) == pytest.approx(1.0)
-    with pytest.raises(BackendError, match="at most 255 options"):
+    with pytest.raises(ValueError, match="at most 255 choices"):
         vision_engine.choose(
             state="visual state",
             question="Too many:",
             choices=[f"opt_{i:03d}" for i in range(256)],
+        )
+    with pytest.raises(BackendError, match="at most 255 options"):
+        vision_backend.score_batch(
+            [
+                DecisionRequest(
+                    state="visual state",
+                    question="Too many:",
+                    choices=[f"opt_{i:03d}" for i in range(256)],
+                )
+            ]
         )
 
 

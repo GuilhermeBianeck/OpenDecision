@@ -233,9 +233,7 @@ def _request_for_case(
     if use_empirical_cutoffs and effective_abstain is None and case.kind == "choice":
         calibration = getattr(model, "calibration", None)
         if calibration is not None and hasattr(calibration, "empirical_cutoff"):
-            base_req = case.to_request(fallback_option=fallback_option)
-            assert isinstance(base_req, DecisionRequest)
-            cutoff = calibration.empirical_cutoff(len(base_req.choices))
+            cutoff = calibration.empirical_cutoff(len(case.choices))
             if cutoff is not None and cutoff.get("abstain_threshold", 0.0) > 0.0:
                 effective_abstain = float(cutoff["abstain_threshold"])
     return case.to_request(

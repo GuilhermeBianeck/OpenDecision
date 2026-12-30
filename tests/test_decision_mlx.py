@@ -1104,3 +1104,76 @@ def test_cached_lightning_tokenizer_matches_24_probe_v206_contract():
     for text, expected_ids in TOKENIZER_CONTRACT_24_PROBES:
         got = list(tok.encode(text, add_special_tokens=False))
         assert got == expected_ids, f"Tokenizer contract mismatch for {text[:32]!r}"
+
+
+def test_cygnet_v2_leading_and_trailing_whitespace_parity_across_mlx_and_pytorch():
+    mlx_v2 = create_backend("lightning", prompt_format="cygnet-trimmed-v2")
+    pt_v2 = create_backend("lightning_torch", device="cpu", prompt_format="cygnet-trimmed-v2")
+    assert isinstance(mlx_v2, DecisionMLXBackend)
+    mlx_v2._tokenizer = Characters()
+    pt_v2._tokenizer = Characters()
+
+    opts = ["sales", "charges and refunds"]
+    for raw_state in (
+        "  \n\t  ticket: duplicate charge  \n ",
+        "plain state",
+        "   \n\t  ",
+        "",
+    ):
+        for raw_question in ("   \n  Which team?  \n\t ", "Which team?"):
+            mlx_q = mlx_v2._question_text(raw_question, opts)
+            pt_prefix = pt_v2._prefix_text(raw_state)
+            pt_suffix = pt_v2._question_text(raw_question, opts)
+
+            mlx_single = "".join(map(chr, mlx_v2._prompt_ids(raw_state, mlx_q, reread=False)))
+            pt_single = pt_prefix + pt_suffix
+            assert mlx_single == pt_single
+
+            mlx_doubled = "".join(map(chr, mlx_v2._prompt_ids(raw_state, mlx_q, reread=True)))
+            pt_doubled = pt_v2._doubled_prompt_text(pt_prefix, pt_suffix)
+            assert mlx_doubled == pt_doubled
+            assert pt_doubled.startswith(pt_prefix)
+
+
+def test_saif_wide_labels_on_cached_qwen35_saif_tokenizer_and_k26_bit_identity():
+    from opendecision.backends.decision_mlx import SAIF_WIDE_LABELS, WIDE_LABELS
+    from opendecision.backends.decoder import LETTERS, build_label_readout
+
+    saif_mlx = create_backend("saif")
+    saif_pt = create_backend("saif_torch", device="cpu")
+    assert saif_mlx.labels == SAIF_WIDE_LABELS
+    assert saif_pt.labels == SAIF_WIDE_LABELS
+    assert saif_mlx.max_options == 255 and saif_pt.max_options == 255
+    assert SAIF_WIDE_LABELS[:26] == tuple(LETTERS)
+
+    transformers = pytest.importorskip("transformers")
+    hf_hub = pytest.importorskip("huggingface_hub")
+    snap_dir = None
+    for spec_name in ("saif", "qwen35", "lightning"):
+        spec = MODEL_SPECS[spec_name]
+        try:
+            candidate = Path(
+                hf_hub.snapshot_download(
+                    repo_id=spec["model_id"],
+                    revision=spec["revision"],
+                    local_files_only=True,
+                    allow_patterns=["tokenizer*", "vocab.json", "merges.txt"],
+                )
+            )
+            if (candidate / "tokenizer.json").is_file():
+                snap_dir = candidate
+                break
+        except Exception:
+            continue
+    if snap_dir is None:
+        pytest.skip("No cached Saif / Qwen3.5 tokenizer snapshot available locally")
+
+    tok = transformers.AutoTokenizer.from_pretrained(
+        str(snap_dir), local_files_only=True, trust_remote_code=False
+    )
+    saif_readout = build_label_readout(tok, SAIF_WIDE_LABELS, label_prefix="")
+    wide_readout = build_label_readout(tok, WIDE_LABELS, label_prefix="")
+    assert len(saif_readout.primary_ids) == 255
+    assert len(set(saif_readout.primary_ids)) == 255
+    for k in (2, 4, 12, 26):
+        assert saif_readout.groups_for(k) == wide_readout.groups_for(k)

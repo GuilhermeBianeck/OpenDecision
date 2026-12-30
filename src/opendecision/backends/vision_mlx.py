@@ -74,16 +74,42 @@ def validate_image_reread_below(image_reread_below: float | None) -> float | Non
     return None if val == 0.0 else val
 
 
+class _CorruptImageError(ValueError):
+    """Corrupt or unreadable image bytes, propagated as ``ValueError`` (HTTP 422)."""
+
+
 def _pil(uri: str, max_pixels: int = MAX_IMAGE_PIXELS) -> Any:
+    import zlib
+
     from PIL import Image
 
-    image = Image.open(io.BytesIO(decode_data_uri(uri)))
-    image = image.convert("RGB")
-    pixels = image.width * image.height
-    if pixels > max_pixels:
-        scale = math.sqrt(max_pixels / pixels)
-        image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))))
-    return image
+    bomb_err = getattr(Image, "DecompressionBombError", ValueError)
+    try:
+        src = Image.open(io.BytesIO(decode_data_uri(uri)))
+        try:
+            if hasattr(src, "load"):
+                src.load()
+            width, height = src.size
+            pixels = int(width) * int(height)
+            if pixels <= 0:
+                raise ValueError("image dimensions must be positive")
+            work: Any = src
+            if pixels > max_pixels * 4:
+                scale = math.sqrt(max_pixels / pixels)
+                work = work.resize((max(1, int(width * scale)), max(1, int(height * scale))))
+                pixels = work.width * work.height
+            image = work.convert("RGB")
+            if pixels > max_pixels:
+                scale = math.sqrt(max_pixels / pixels)
+                image = image.resize(
+                    (max(1, int(image.width * scale)), max(1, int(image.height * scale)))
+                )
+            return image
+        finally:
+            if hasattr(src, "close"):
+                src.close()
+    except (OSError, ValueError, EOFError, SyntaxError, zlib.error, bomb_err) as exc:
+        raise _CorruptImageError(f"Invalid or corrupt image payload: {exc}") from exc
 
 
 def _call_pil(uri: str, max_pixels: int) -> Any:
@@ -208,6 +234,17 @@ class VisionDecisionBackend(DecisionMLXBackend):
                     f"Run 'opendecision pull {self.name}' first."
                 ) from exc
 
+    def _guard(self, run: Any) -> Any:
+        try:
+            return run()
+        except (BackendError, InputTooLongError, _CorruptImageError):
+            raise
+        except Exception as exc:
+            raise BackendError(
+                f"{self.name} inference failed on {self.device}: {type(exc).__name__}. "
+                "Try device='cpu', fewer permutations, or a shorter max_length."
+            ) from exc
+
     def _escape(self, text: str) -> str:
         tokenizer = self._tokenizer if self._tokenizer is not None else self._processor
         return escape_control_tokens(tokenizer, text)
@@ -234,9 +271,9 @@ class VisionDecisionBackend(DecisionMLXBackend):
         empty_len = len(self._encode(self._render_prompt("", safe_question, n_images)))
         avail = limit - empty_len
         if avail < minimum or not state_ids:
-            raise BackendError(
+            raise InputTooLongError(
                 f"Prompt exceeds max_length {self.max_length} before image tokens; "
-                "shorten the state or raise max_length."
+                "shorten the question/options or raise max_length."
             )
         if mode == "head_tail":
             marker_overhead = max(1, len(self._encode(HEAD_TAIL_MARKER)))
@@ -252,9 +289,9 @@ class VisionDecisionBackend(DecisionMLXBackend):
             if overflow <= 0:
                 return candidate, True
             keep -= max(1, overflow)
-        raise BackendError(
+        raise InputTooLongError(
             f"Prompt exceeds max_length {self.max_length} before image tokens; "
-            "shorten the state or raise max_length."
+            "shorten the question/options or raise max_length."
         )
 
     def _has_reread_memory_headroom(self, pass2_total_pixels: int) -> bool:
@@ -339,16 +376,20 @@ class VisionDecisionBackend(DecisionMLXBackend):
             empty_len = len(self._encode(self._render_prompt("", safe_question, n_images)))
             target_limit = self.max_length - image_delta
             if len(state_ids) > minimum and target_limit - empty_len >= minimum:
-                text, was_truncated = self._fit_vision_text(
-                    safe_state, safe_question, n_images, target_limit, mode
-                )
-                inputs = self._prepare(
-                    self._processor,
-                    images=pil_images,
-                    prompts=[text],
-                    image_token_index=self._model.config.image_token_index,
-                )
-                expanded_tokens = int(inputs["input_ids"].shape[-1])
+                try:
+                    text, was_truncated = self._fit_vision_text(
+                        safe_state, safe_question, n_images, target_limit, mode
+                    )
+                except InputTooLongError:
+                    pass
+                else:
+                    inputs = self._prepare(
+                        self._processor,
+                        images=pil_images,
+                        prompts=[text],
+                        image_token_index=self._model.config.image_token_index,
+                    )
+                    expanded_tokens = int(inputs["input_ids"].shape[-1])
             if expanded_tokens > self.max_length:
                 raise BackendError(
                     f"Prompt with images expanded to {expanded_tokens} tokens, exceeding "
@@ -488,10 +529,93 @@ class VisionDecisionBackend(DecisionMLXBackend):
         decisions: list[Any],
         statements: list[Any],
     ) -> tuple[list[list[float]], list[list[float]]]:
-        return self.score_batch(decisions), self.score_statements(statements)
+        if not decisions and not statements:
+            return [], []
+        with self._lock:
+            self._truncated_states = 0
+            if decisions:
+                d_rows = self.score_batch(decisions)
+                d_trunc = self._truncated_states
+            else:
+                self._last_truncated = []
+                self._last_passes = []
+                self._last_reread_tokens = []
+                self._last_image_reread = []
+                d_rows = []
+                d_trunc = 0
+            if statements:
+                s_rows = self.score_statements(statements)
+                s_trunc = self._truncated_states
+            else:
+                self._last_statement_truncated = []
+                self._last_statement_passes = []
+                self._last_statement_reread_tokens = []
+                self._last_statement_image_reread = []
+                s_rows = []
+                s_trunc = 0
+            self._truncated_states = d_trunc + s_trunc
+            return d_rows, s_rows
+
+    @staticmethod
+    def _locate_prompt_text(safe_state: str, safe_target: str) -> str:
+        return (
+            "<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>"
+            f"record: {safe_state}\nLocate {safe_target}. Output its bounding box as JSON: "
+            '{"bbox_2d": [x1, y1, x2, y2]}.<|im_end|>\n'
+            "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        )
+
+    def _fit_locate_prompt(
+        self,
+        safe_state: str,
+        safe_target: str,
+        limit: int,
+        mode: TruncationMode,
+    ) -> tuple[str, bool]:
+        full_text = self._locate_prompt_text(safe_state, safe_target)
+        full_len = len(self._encode(full_text))
+        if full_len <= limit:
+            return full_text, False
+        if mode == "error":
+            raise InputTooLongError(
+                f"Locate prompt requires {full_len} tokens (budget {limit} with "
+                f"{BOX_MAX_TOKENS} generation tokens, max_length={self.max_length}) "
+                "with truncation='error'."
+            )
+        state_ids = self._encode(safe_state)
+        minimum = min(MIN_STATE_TOKENS, len(state_ids))
+        empty_len = len(self._encode(self._locate_prompt_text("", safe_target)))
+        avail = limit - empty_len
+        if avail < minimum or not state_ids:
+            raise InputTooLongError(
+                f"Locate target exceeds max_length={self.max_length} budget "
+                f"({limit} prompt tokens)."
+            )
+        if mode == "head_tail":
+            marker_overhead = max(1, len(self._encode(HEAD_TAIL_MARKER)))
+            keep = min(len(state_ids) - 1, max(2, avail - marker_overhead))
+            min_keep = max(2, minimum - marker_overhead) if len(state_ids) >= 2 else minimum
+        else:
+            keep = min(len(state_ids) - 1, avail)
+            min_keep = minimum
+        while keep >= min_keep:
+            shortened = slice_state_text(self._tokenizer, state_ids, keep, mode, self._escape)
+            candidate = self._locate_prompt_text(shortened, safe_target)
+            overflow = len(self._encode(candidate)) - limit
+            if overflow <= 0:
+                return candidate, True
+            keep -= max(1, overflow)
+        raise InputTooLongError(
+            f"Locate target exceeds max_length={self.max_length} budget ({limit} prompt tokens)."
+        )
 
     def locate(
-        self, state: str, target: str, image: str
+        self,
+        state: str,
+        target: str,
+        image: str,
+        *,
+        truncation: str | None = None,
     ) -> tuple[list[float] | None, tuple[int, int], int]:
         """The box around ``target`` in ``image``, the image's size, and tokens written.
 
@@ -501,26 +625,89 @@ class VisionDecisionBackend(DecisionMLXBackend):
         the box as JSON in Qwen's 0-1000 grid, which is parsed and normalised.
         ``None`` means the answer held no usable box.
         """
+        import zlib
+
         from mlx_vlm import generate
         from PIL import Image
 
-        size = Image.open(io.BytesIO(decode_data_uri(image))).size
+        mode = validate_truncation_mode(truncation) if truncation is not None else self.truncation
+        bomb_err = getattr(Image, "DecompressionBombError", ValueError)
+        try:
+            opened = Image.open(io.BytesIO(decode_data_uri(image)))
+            try:
+                if hasattr(opened, "load"):
+                    opened.load()
+                size = opened.size
+            finally:
+                if hasattr(opened, "close"):
+                    opened.close()
+            pil_image = _pil(image)
+        except _CorruptImageError:
+            raise
+        except (OSError, ValueError, EOFError, SyntaxError, zlib.error, bomb_err) as exc:
+            raise _CorruptImageError(f"Invalid or corrupt image payload: {exc}") from exc
+
         with self._lock:
             self.load()
+            prompt_budget = self.max_length - BOX_MAX_TOKENS
+            if prompt_budget < 1:
+                raise InputTooLongError(
+                    f"max_length={self.max_length} cannot reserve {BOX_MAX_TOKENS} tokens "
+                    "for box generation."
+                )
             safe_state = self._escape(state)
             safe_target = self._escape(target)
-            prompt = (
-                "<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>"
-                f"record: {safe_state}\nLocate {safe_target}. Output its bounding box as JSON: "
-                '{"bbox_2d": [x1, y1, x2, y2]}.<|im_end|>\n'
-                "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+            prompt, was_truncated = self._fit_locate_prompt(
+                safe_state, safe_target, prompt_budget, mode
             )
+            img_tok_idx = getattr(getattr(self._model, "config", None), "image_token_index", None)
+            if self._prepare is not None and img_tok_idx is not None:
+                prepared = self._prepare(
+                    self._processor,
+                    images=[pil_image],
+                    prompts=[prompt],
+                    image_token_index=img_tok_idx,
+                )
+                expanded_tokens = int(prepared["input_ids"].shape[-1])
+                del prepared
+                if expanded_tokens > prompt_budget:
+                    if mode == "error":
+                        raise InputTooLongError(
+                            f"Locate prompt with image expanded to {expanded_tokens} tokens "
+                            f"(budget {prompt_budget} with {BOX_MAX_TOKENS} generation tokens, "
+                            f"max_length={self.max_length}) with truncation='error'."
+                        )
+                    image_delta = max(0, expanded_tokens - len(self._encode(prompt)))
+                    state_ids = self._encode(safe_state)
+                    minimum = min(MIN_STATE_TOKENS, len(state_ids))
+                    empty_len = len(self._encode(self._locate_prompt_text("", safe_target)))
+                    target_limit = prompt_budget - image_delta
+                    if len(state_ids) > minimum and target_limit - empty_len >= minimum:
+                        prompt, was_truncated = self._fit_locate_prompt(
+                            safe_state, safe_target, target_limit, mode
+                        )
+                        prepared_2 = self._prepare(
+                            self._processor,
+                            images=[pil_image],
+                            prompts=[prompt],
+                            image_token_index=img_tok_idx,
+                        )
+                        expanded_tokens = int(prepared_2["input_ids"].shape[-1])
+                        del prepared_2
+                    if expanded_tokens > prompt_budget:
+                        raise InputTooLongError(
+                            f"Locate prompt with image expanded to {expanded_tokens} tokens, "
+                            f"exceeding prompt budget {prompt_budget} "
+                            f"(max_length={self.max_length}); shorten target or raise max_length."
+                        )
+            self._truncated_states = 1 if was_truncated else 0
+            self._warn_truncation("locate target")
             result = self._guard(
                 lambda: generate(
                     self._model,
                     self._processor,
                     prompt,
-                    image=[_pil(image)],
+                    image=[pil_image],
                     max_tokens=BOX_MAX_TOKENS,
                     temperature=0.0,
                     verbose=False,

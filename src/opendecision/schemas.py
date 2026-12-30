@@ -24,12 +24,13 @@ HEAD_TAIL_MARKER = "\n...\n"
 
 MAX_STATE_CHARACTERS = 2_097_152
 MAX_STRICT_STATE_CHARACTERS = 262_144
+MAX_STATE_NESTING_DEPTH = 64
 MAX_QUESTIONS_PER_STATE = 128
 MAX_WIDE_CHOICES = 2048
 
 CANONICAL_FALLBACK_LABELS: frozenset[str] = frozenset(
     {
-        # H2O-Lightning v2.0.6 IDK_LABELS (h2o_lightning_shim.py)
+        # H2O-Lightning v2.0.6 IDK_LABELS & answerer-epistemic abstention phrases
         "i don't know",
         "i do not know",
         "don't know",
@@ -43,14 +44,8 @@ CANONICAL_FALLBACK_LABELS: frozenset[str] = frozenset(
         "i am not sure",
         "unsure",
         "no idea",
-        # Canonical fallback / abstention labels when idk_cutoff is opted into
-        "unknown",
-        "cannot determine",
-        "cannot be determined",
-        "cannot tell",
         "insufficient information",
         "not enough information",
-        "undetermined",
         "abstain",
     }
 )
@@ -121,6 +116,25 @@ def _bind_native_question_spec(spec: Any, binder: AssetBinder) -> Any:
     return spec
 
 
+def _check_state_depth(value: Any, *, max_depth: int = MAX_STATE_NESTING_DEPTH) -> None:
+    """Iteratively guard nested records/lists so extreme depth raises ValueError, never RecursionError."""
+    if not isinstance(value, (dict, list)):
+        return
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > max_depth:
+            raise ValueError(f"state nesting exceeds {max_depth} levels")
+        if isinstance(node, dict):
+            for child in node.values():
+                if isinstance(child, (dict, list)):
+                    stack.append((child, depth + 1))
+        elif isinstance(node, list):
+            for child in node:
+                if isinstance(child, (dict, list)):
+                    stack.append((child, depth + 1))
+
+
 def _render_scalar(value: Any) -> str:
     if isinstance(value, str):
         return value
@@ -130,6 +144,8 @@ def _render_scalar(value: Any) -> str:
 
 
 def _render_fields(record: dict[str, Any], depth: int) -> list[str]:
+    if depth > MAX_STATE_NESTING_DEPTH:
+        raise ValueError(f"state nesting exceeds {MAX_STATE_NESTING_DEPTH} levels")
     indent = "  " * depth
     lines: list[str] = []
     for key, value in record.items():
@@ -140,6 +156,8 @@ def _render_fields(record: dict[str, Any], depth: int) -> list[str]:
             if all(not isinstance(item, (dict, list)) for item in value):
                 lines.append(f"{indent}{key}: " + ", ".join(_render_scalar(v) for v in value))
             else:
+                if depth + 1 > MAX_STATE_NESTING_DEPTH:
+                    raise ValueError(f"state nesting exceeds {MAX_STATE_NESTING_DEPTH} levels")
                 lines.append(f"{indent}{key}:")
                 for item in value:
                     if isinstance(item, dict):
@@ -164,6 +182,7 @@ def render_state(state: StateValue) -> str:
     """
     if isinstance(state, str):
         return state
+    _check_state_depth(state)
     if isinstance(state, list):
         return "\n".join(f"- {_render_scalar(item)}" for item in state)
     if isinstance(state, dict):
@@ -298,20 +317,34 @@ def evaluate_fallback(
         for label, prob in zip(labels, effective, strict=True)
         if label != fallback_choice
     ]
-    real_mass = math.fsum(prob for _, prob in real_pairs)
-    if real_mass > 0.0:
+    real_mass = min(1.0, max(0.0, math.fsum(prob for _, prob in real_pairs)))
+    if len(real_pairs) == 1:
+        only_label, _ = real_pairs[0]
+        non_fallback_probs = {only_label: real_mass}
+        top_non_fallback_choice = only_label
+        top_non_fallback_prob = real_mass
+        effective_real_conf = real_mass
+    elif real_mass > 1e-12:
         non_fallback_probs = {
             label: min(1.0, max(0.0, prob / real_mass)) for label, prob in real_pairs
         }
+        top_non_fallback_choice = min(
+            (label for label, _ in real_pairs),
+            key=lambda label: (-non_fallback_probs[label], label),
+        )
+        top_non_fallback_prob = non_fallback_probs[top_non_fallback_choice]
+        effective_real_conf = min(top_non_fallback_prob, real_mass)
     else:
         uniform = 1.0 / len(real_pairs)
         non_fallback_probs = {label: uniform for label, _ in real_pairs}
-    top_non_fallback_choice = min(
-        (label for label, _ in real_pairs),
-        key=lambda label: (-non_fallback_probs[label], label),
-    )
-    top_non_fallback_prob = non_fallback_probs[top_non_fallback_choice]
-    triggered = idk_cutoff is not None and top_non_fallback_prob < idk_cutoff
+        raw_by_label = dict(real_pairs)
+        top_non_fallback_choice = min(
+            (label for label, _ in real_pairs),
+            key=lambda label: (-raw_by_label[label], label),
+        )
+        top_non_fallback_prob = 0.0
+        effective_real_conf = 0.0
+    triggered = idk_cutoff is not None and effective_real_conf < idk_cutoff
     return {
         "fallback_choice": fallback_choice,
         "fallback_source": fallback_source,
@@ -369,6 +402,7 @@ class DecisionRequest(PublicModel):
         binder.images = prepare_initial_images(data.get("images"), binder)
         updated = dict(data)
         if "state" in updated:
+            _check_state_depth(updated["state"])
             updated["state"] = binder.walk(updated["state"])
         if "question" in updated:
             updated["question"] = binder.walk(updated["question"])
@@ -485,6 +519,7 @@ class StatementRequest(PublicModel):
         binder.images = prepare_initial_images(data.get("images"), binder)
         updated = dict(data)
         if "state" in updated:
+            _check_state_depth(updated["state"])
             updated["state"] = binder.walk(updated["state"])
         if "statement" in updated:
             updated["statement"] = binder.walk(updated["statement"])
@@ -786,6 +821,7 @@ class QuestionsRequest(PublicModel):
         binder.images = prepare_initial_images(data.get("images"), binder)
         updated = dict(data)
         if "state" in updated:
+            _check_state_depth(updated["state"])
             updated["state"] = binder.walk(updated["state"])
         raw_questions = updated.get("questions")
         if isinstance(raw_questions, dict):

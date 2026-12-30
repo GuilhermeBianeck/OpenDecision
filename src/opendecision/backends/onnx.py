@@ -18,6 +18,7 @@ from opendecision.backends.largha import (
 )
 from opendecision.backends.transformers import TransformersBackend
 from opendecision.errors import BackendError
+from opendecision.memory import check_memory
 
 if TYPE_CHECKING:
     from opendecision.schemas import DecisionRequest, StatementRequest
@@ -62,6 +63,8 @@ def read_manifest(directory: Path) -> dict[str, Any]:
             raise ValueError("source identity does not match the audited checkpoint")
         if "family" in source and source["family"] != spec["family"]:
             raise ValueError("source family does not match the audited checkpoint")
+        if spec["family"] == "largha" and "readout" not in manifest:
+            raise ValueError("largha ONNX manifest must declare largha_marker_head readout")
         if "readout" in manifest:
             readout = manifest["readout"]
             if not isinstance(readout, dict) or readout.get("family") != spec["family"]:
@@ -69,7 +72,10 @@ def read_manifest(directory: Path) -> dict[str, Any]:
             if spec["family"] == "largha":
                 if readout.get("mode") != "largha_marker_head":
                     raise ValueError("largha ONNX manifest must declare largha_marker_head readout")
-                parse_largha_temperatures(readout.get("temperatures"))
+                raw_temps = readout.get("temperatures")
+                if raw_temps is None or isinstance(raw_temps, (str, bytes, dict)):
+                    raise ValueError("largha ONNX manifest readout must include temperatures")
+                parse_largha_temperatures(raw_temps)
             elif readout.get("mode") != "sequence_classification":
                 raise ValueError(
                     "encoder ONNX manifest must declare sequence_classification readout"
@@ -155,10 +161,31 @@ class OnnxBackend(LarghaProtocolMixin, TransformersBackend):
             started = time.perf_counter()
             # Hash all tokenizer/graph files as well as binding their names in the identity.
             # Run before library imports so tampering fails quickly and predictably.
+            manifest_file = self._directory / "opendecision-manifest.json"
+            if not manifest_file.is_file() or manifest_file.is_symlink():
+                raise BackendError(
+                    "ONNX artifact integrity check failed for opendecision-manifest.json."
+                )
             for filename, expected in self._manifest["files"].items():
                 path = self._directory / filename
                 if not path.is_file() or path.is_symlink() or hash_file(path) != expected:
                     raise BackendError(f"ONNX artifact integrity check failed for {filename}.")
+            allowed_files = {"opendecision-manifest.json", *self._manifest["files"]}
+            for entry in sorted(self._directory.iterdir(), key=lambda p: p.name):
+                if entry.name in allowed_files:
+                    continue
+                if entry.is_symlink() or entry.is_file():
+                    raise BackendError(
+                        f"Unexpected unmanifested file in ONNX artifact directory: {entry.name}."
+                    )
+                if entry.is_dir():
+                    for sub in sorted(entry.rglob("*"), key=lambda p: str(p)):
+                        if sub.is_symlink() or sub.is_file():
+                            rel = sub.relative_to(self._directory).as_posix()
+                            raise BackendError(
+                                f"Unexpected unmanifested file in ONNX artifact directory: {rel}."
+                            )
+            check_memory(MODEL_SPECS[self._manifest["source"]["name"]], device="cpu")
             try:
                 import onnxruntime as ort
                 from transformers import AutoTokenizer
@@ -167,7 +194,7 @@ class OnnxBackend(LarghaProtocolMixin, TransformersBackend):
                     "Install ONNX support: pip install -e '.[inference,onnx]'"
                 ) from exc
             try:
-                config = json.loads((self._directory / "config.json").read_text())
+                config = json.loads((self._directory / "config.json").read_text(encoding="utf-8"))
                 if self.family == "nli":
                     labels = {
                         str(value).lower(): int(key) for key, value in config["id2label"].items()
@@ -179,13 +206,14 @@ class OnnxBackend(LarghaProtocolMixin, TransformersBackend):
                     if int(config.get("num_labels", 1)) != 1:
                         raise ValueError("reranker ONNX config must have num_labels == 1")
                 elif self.family == "largha":
-                    rcfg_path = self._directory / "rl_agent_config.json"
                     if "readout" in self._manifest and "temperatures" in self._manifest["readout"]:
                         self._temperatures = parse_largha_temperatures(
                             self._manifest["readout"]["temperatures"]
                         )
-                    elif rcfg_path.is_file():
-                        rcfg = json.loads(rcfg_path.read_text())
+                    elif "rl_agent_config.json" in self._manifest["files"]:
+                        rcfg = json.loads(
+                            (self._directory / "rl_agent_config.json").read_text(encoding="utf-8")
+                        )
                         self._temperatures = parse_largha_temperatures(rcfg.get("temperature"))
                 tokenizer = (
                     load_largha_tokenizer(self._directory)
@@ -216,6 +244,9 @@ class OnnxBackend(LarghaProtocolMixin, TransformersBackend):
                 self._tokenizer = tokenizer
                 if self.family == "largha":
                     self._largha_special_ids()
+            except BackendError:
+                self._tokenizer = None
+                raise
             except Exception as exc:
                 self._tokenizer = None
                 raise BackendError(
@@ -281,19 +312,24 @@ class OnnxBackend(LarghaProtocolMixin, TransformersBackend):
         decisions: list[DecisionRequest],
         statements: list[StatementRequest],
     ) -> tuple[list[list[float]], list[list[float]]]:
-        if self.family != "largha":
-            self._last_truncated = []
-            self._last_statement_truncated = []
-            d_rows = super().score_batch(decisions) if decisions else []
-            d_trunc = list(self._last_truncated)
-            s_rows = super().score_statements(statements) if statements else []
-            self._last_truncated = d_trunc
-            return d_rows, s_rows
-        if not decisions and not statements:
-            self._last_truncated = []
-            self._last_statement_truncated = []
-            return [], []
         with self._lock:
+            if not decisions and not statements:
+                self._last_truncated = []
+                self._last_statement_truncated = []
+                self._truncated_candidates = 0
+                return [], []
+            if self.family != "largha":
+                self._last_truncated = []
+                self._last_statement_truncated = []
+                self._truncated_candidates = 0
+                d_rows = super().score_batch(decisions) if decisions else []
+                d_trunc = list(self._last_truncated)
+                d_truncated_candidates = self._truncated_candidates
+                s_rows = super().score_statements(statements) if statements else []
+                s_truncated_candidates = self._truncated_candidates if statements else 0
+                self._last_truncated = d_trunc
+                self._truncated_candidates = d_truncated_candidates + s_truncated_candidates
+                return d_rows, s_rows
             self.load()
             self._truncated_candidates = 0
             return self._score_largha_mixed(decisions, statements)

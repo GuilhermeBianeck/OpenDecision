@@ -187,7 +187,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("models", help="List pinned model identities and licenses")
     pull = commands.add_parser("pull", help="Download and smoke-test a model (requires network)")
     pull.add_argument("name", nargs="?", default="base")
-    pull.add_argument("--device", default="cpu", choices=("cpu", "mps", "cuda", "auto"))
+    pull.add_argument("--device", default="auto", choices=("cpu", "mps", "cuda", "auto"))
     commands.add_parser("doctor", help="Inspect local hardware and optional runtimes")
     commands.add_parser(
         "tasks", help="Show which backend was measured best for each question shape"
@@ -396,19 +396,23 @@ def _choices(args: argparse.Namespace) -> list[Any]:
 
 def doctor() -> dict[str, Any]:
     """Inspect local runtime availability without downloading any model."""
+    from opendecision import memory
+    from opendecision.registry import default_model
+
     report: dict[str, Any] = {
         "python": platform.python_version(),
         "platform": platform.platform(),
         "architecture": platform.machine(),
         "ram_gib": None,
+        "memory": None,
         "torch": None,
         "mps_available": False,
         "cuda_available": False,
         "onnxruntime_available": importlib.util.find_spec("onnxruntime") is not None,
         "recommended_device": "cpu",
         "recommended_precision": "float32",
-        "recommended_backend": "base",
-        "recommendation": "Start with base; device='auto' selects CUDA, then MPS, then CPU.",
+        "recommended_backend": "largha",
+        "recommendation": "Install opendecision[inference] for real model inference.",
     }
     try:
         import psutil
@@ -429,12 +433,6 @@ def doctor() -> dict[str, Any]:
                     )
                 except (OSError, ValueError, subprocess.CalledProcessError):
                     pass
-    if report["ram_gib"] is None:
-        from opendecision import memory
-
-        total_ram = memory.total_bytes()
-        if total_ram is not None:
-            report["ram_gib"] = round(total_ram / 1024**3, 2)
     if importlib.util.find_spec("torch") is not None:
         try:
             import torch
@@ -451,8 +449,20 @@ def doctor() -> dict[str, Any]:
             report["recommended_precision"] = default_precision(report["recommended_device"])
         except (ImportError, OSError, RuntimeError) as error:
             report["torch_error"] = str(error)
-    else:
-        report["recommendation"] = "Install opendecision[inference] for real model inference."
+
+    mem_snap = memory.memory_snapshot(report["recommended_device"])
+    report["memory"] = mem_snap
+    if report["ram_gib"] is None and mem_snap.get("total_bytes") is not None:
+        report["ram_gib"] = round(int(mem_snap["total_bytes"]) / 1024**3, 2)
+
+    rec_backend = default_model(report["recommended_device"])
+    report["recommended_backend"] = rec_backend
+    if rec_backend in {"lightning", "saif", "qwen35", "qwen35_4b", "lightning_vision"}:
+        report["recommended_precision"] = "q4"
+    if report["torch"] is not None or importlib.util.find_spec("mlx") is not None:
+        report["recommendation"] = (
+            f"Start with {rec_backend}; device='auto' selects CUDA, then MPS, then CPU."
+        )
     return report
 
 
@@ -514,7 +524,13 @@ def _consistency(args: argparse.Namespace) -> dict[str, Any]:
     keep = (lambda split: True) if args.split == "all" else (lambda split: split == args.split)
     pairs = [pair for pair in load_negation_pairs(args.pairs) if keep(pair["split"])]
     choices = [
-        case.to_request().model_copy(update={"abstain_threshold": None})
+        case.to_request().model_copy(
+            update={
+                "abstain_threshold": None,
+                "margin_threshold": None,
+                "idk_cutoff": None,
+            }
+        )
         for case in load_dataset(args.dataset)
         if case.kind == "choice" and case.variant == "base" and keep(case.split)
     ]
@@ -849,6 +865,7 @@ def _calibrate(args: argparse.Namespace) -> dict[str, Any]:
         template=args.template,
         max_length=engine.max_length,
         precision=backend.precision,  # resolved during the scoring above
+        permutations=getattr(backend, "permutations", 1),
         task_family="objective_agent_control",
         dataset_sha256=dataset_sha256,
         per_choice_count=not args.pooled,
@@ -912,33 +929,53 @@ def _calibrate(args: argparse.Namespace) -> dict[str, Any]:
                 cluster_ids=v_groups,
                 seed_ids=v_seeds,
             )
+            counts_by_k = {
+                count: [i for i, r in enumerate(v_rows) if len(r) == count]
+                for count in sorted({len(r) for r in v_rows})
+            }
+            eligible_counts: list[int] = []
+            if not args.pooled:
+                candidate_counts = [
+                    count for count, idxs in counts_by_k.items() if len(idxs) >= n_min
+                ]
+                while candidate_counts:
+                    cand_delta = delta / (1 + len(candidate_counts))
+                    cand_n_min = ltt_min_accepted_samples(target_risk, cand_delta)
+                    refined = [
+                        count for count in candidate_counts if len(counts_by_k[count]) >= cand_n_min
+                    ]
+                    if len(refined) == len(candidate_counts):
+                        break
+                    candidate_counts = refined
+                eligible_counts = candidate_counts
+            family_delta = delta / (1 + len(eligible_counts))
             cert = fit_ltt_cutoff(
                 v_rows,
                 v_targets,
                 target_risk=target_risk,
-                delta=delta,
+                delta=family_delta,
                 iid=True,
                 profile=profile,
                 metric=ltt_metric,
+                primitive="choice",
                 cluster_ids=v_groups,
                 seed_ids=v_seeds,
                 dataset_sha256=dataset_sha256,
             )
-            if not args.pooled:
+            if eligible_counts:
                 by_k: dict[str, dict[str, Any]] = {}
-                for count in sorted({len(r) for r in v_rows}):
-                    idxs = [i for i, r in enumerate(v_rows) if len(r) == count]
-                    if len(idxs) < n_min:
-                        continue
+                for count in eligible_counts:
+                    idxs = counts_by_k[count]
                     try:
                         by_k[str(count)] = fit_ltt_cutoff(
                             [v_rows[i] for i in idxs],
                             [v_targets[i] for i in idxs],
                             target_risk=target_risk,
-                            delta=delta,
+                            delta=family_delta,
                             iid=True,
                             profile=profile,
                             metric=ltt_metric,
+                            primitive="choice",
                             cluster_ids=[v_groups[i] for i in idxs],
                             seed_ids=[v_seeds[i] for i in idxs],
                             dataset_sha256=dataset_sha256,
@@ -958,6 +995,7 @@ def _calibrate(args: argparse.Namespace) -> dict[str, Any]:
                 iid=True,
                 temperature=profile.effective_statement_temperature,
                 metric=ltt_metric,
+                primitive="statement",
                 cluster_ids=v_groups,
                 seed_ids=v_seeds,
                 dataset_sha256=dataset_sha256,

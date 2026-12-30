@@ -271,6 +271,33 @@ def test_usage_uses_the_backend_tokenizer_when_there_is_one():
     assert body["usage"] == {"input_tokens": 4, "processed_input_tokens": 4, "output_tokens": 0}
 
 
+def test_usage_counts_box_question_instructions():
+    from test_images import PNG_URI
+
+    class BoxCounting(StatementBackend):
+        supports_images = True
+
+        def count_tokens(self, text):
+            return len(text.split())
+
+        def locate(self, state, target, image):
+            return [0.1, 0.2, 0.4, 0.5], (100, 100), 9
+
+    engine = DecisionModel(backend=BoxCounting())
+    res = engine.systemone(
+        {
+            "state": "two words",
+            "model": "lightning_vision",
+            "images": [PNG_URI],
+            "questions": {"where": {"type": "box", "instructions": "find red cup"}},
+        }
+    )
+    # 2 words in state + 3 words in box instructions = 5 input tokens
+    assert res.usage.input_tokens == 5
+    assert res.usage.processed_input_tokens == 5
+    assert res.usage.output_tokens == 9
+
+
 def test_systemone_serves_255_options_in_single_pass_on_decoder_backend(monkeypatch):
     from opendecision.backends.decoder import WIDE_LABELS
     from opendecision.registry import create_backend

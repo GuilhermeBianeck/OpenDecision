@@ -38,23 +38,105 @@ def _size(n: int) -> str:
     return f"{n // 1_048_576} MiB" if n % 1_048_576 == 0 else f"{n} bytes"
 
 
+def _decompress_gzip(body: bytes, max_bytes: int) -> bytes:
+    if not body:
+        raise BodyError(400, "Request body is a truncated gzip stream")
+    chunks: list[bytes] = []
+    total = 0
+    remaining: bytes | memoryview = body
+    while remaining:
+        decompressor = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+        piece = decompressor.decompress(remaining, (max_bytes + 1) - total)
+        chunks.append(piece)
+        total += len(piece)
+        if total > max_bytes:
+            break
+        if decompressor.unconsumed_tail:
+            tail_piece = decompressor.decompress(
+                decompressor.unconsumed_tail, (max_bytes + 1) - total
+            )
+            chunks.append(tail_piece)
+            total += len(tail_piece)
+            if total > max_bytes:
+                break
+        if not decompressor.eof:
+            raise BodyError(400, "Request body is a truncated gzip stream")
+        remaining = decompressor.unused_data
+    return b"".join(chunks)
+
+
+def _decompress_stdlib_zstd(zstd_mod: Any, body: bytes, max_bytes: int) -> bytes:
+    if not body:
+        raise BodyError(400, "Request body is a truncated zstd stream")
+    chunks: list[bytes] = []
+    total = 0
+    remaining: bytes | memoryview = body
+    while remaining:
+        decompressor = zstd_mod.ZstdDecompressor()
+        piece = decompressor.decompress(remaining, max_length=(max_bytes + 1) - total)
+        chunks.append(piece)
+        total += len(piece)
+        while (
+            total <= max_bytes
+            and not decompressor.eof
+            and not getattr(decompressor, "needs_input", True)
+        ):
+            more = decompressor.decompress(b"", max_length=(max_bytes + 1) - total)
+            chunks.append(more)
+            total += len(more)
+        if total > max_bytes:
+            break
+        if not decompressor.eof:
+            raise BodyError(400, "Request body is a truncated zstd stream")
+        remaining = decompressor.unused_data
+    return b"".join(chunks)
+
+
 def _zstd_reader(body: bytes, max_bytes: int) -> bytes:
     try:  # Python 3.14+
         from compression import zstd
 
-        decompressor = zstd.ZstdDecompressor()
-        out = decompressor.decompress(body, max_length=max_bytes + 1)
-        if len(out) <= max_bytes and not decompressor.eof:
-            raise BodyError(400, "Request body is a truncated zstd stream")
-        return out
+        return _decompress_stdlib_zstd(zstd, body, max_bytes)
     except ImportError:
         pass
     try:
         import zstandard
     except ImportError:
         raise BodyError(415, "zstd request bodies need Python 3.14 or the zstandard package")
-    reader = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(body))
-    return reader.read(max_bytes + 1)
+    if not body:
+        raise BodyError(400, "Request body is a truncated zstd stream")
+    dctx = zstandard.ZstdDecompressor()
+    buf = io.BytesIO(body)
+    try:
+        reader = dctx.stream_reader(buf, read_across_frames=True, closefd=False)
+    except TypeError:
+        reader = dctx.stream_reader(buf)
+    streamed: list[bytes] = []
+    total = 0
+    try:
+        while total <= max_bytes:
+            piece = reader.read((max_bytes + 1) - total)
+            if not piece:
+                break
+            streamed.append(piece)
+            total += len(piece)
+    finally:
+        reader.close()
+    if total > max_bytes:
+        return b"".join(streamed)
+    if hasattr(dctx, "decompressobj"):
+        chunks: list[bytes] = []
+        remaining: bytes = body
+        while remaining:
+            obj = dctx.decompressobj()
+            chunks.append(obj.decompress(remaining))
+            if not obj.eof:
+                raise BodyError(400, "Request body is a truncated zstd stream")
+            remaining = obj.unused_data
+        return b"".join(chunks)
+    if not buf.closed and buf.tell() < len(body):
+        raise BodyError(400, "Request body has trailing data after zstd stream")
+    return b"".join(streamed)
 
 
 def decode_body(body: bytes, encoding: str, max_bytes: int) -> bytes:
@@ -66,10 +148,7 @@ def decode_body(body: bytes, encoding: str, max_bytes: int) -> bytes:
         raise BodyError(415, "Only one Content-Encoding layer is supported")
     try:
         if coding in ("gzip", "x-gzip"):
-            decompressor = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
-            out = decompressor.decompress(body, max_bytes + 1)
-            if len(out) <= max_bytes and not decompressor.eof:
-                raise BodyError(400, "Request body is a truncated gzip stream")
+            out = _decompress_gzip(body, max_bytes)
         elif coding == "zstd":
             out = _zstd_reader(body, max_bytes)
         else:
@@ -94,6 +173,8 @@ def check_json(body: bytes, content_type: str) -> None:
         raise BodyError(415, "Request body must be application/json")
     try:
         value = json.loads(body, parse_constant=_reject_constant)
+    except RecursionError as error:
+        raise BodyError(422, f"JSON nesting exceeds {MAX_JSON_DEPTH} levels") from error
     except (ValueError, UnicodeDecodeError) as error:
         raise BodyError(400, f"Request body is not valid JSON: {error}") from error
     # Iterative walk, so a hostile document cannot exhaust the Python stack.
@@ -102,6 +183,26 @@ def check_json(body: bytes, content_type: str) -> None:
         item, depth = stack.pop()
         if isinstance(item, float) and not math.isfinite(item):
             raise BodyError(422, "Numbers must be finite")
+        if isinstance(item, (dict, list)):
+            if depth > MAX_JSON_DEPTH:
+                raise BodyError(422, f"JSON nesting exceeds {MAX_JSON_DEPTH} levels")
+            children = item.values() if isinstance(item, dict) else item
+            stack.extend((child, depth + 1) for child in children)
+
+
+def check_non_strict_json_depth(body: bytes) -> None:
+    """Reject >64-level JSON nesting with 422 before FastAPI maps RecursionError to 400."""
+    if not body:
+        return
+    try:
+        value = json.loads(body)
+    except RecursionError as error:
+        raise BodyError(422, f"JSON nesting exceeds {MAX_JSON_DEPTH} levels") from error
+    except (ValueError, UnicodeDecodeError):
+        return
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
         if isinstance(item, (dict, list)):
             if depth > MAX_JSON_DEPTH:
                 raise BodyError(422, f"JSON nesting exceeds {MAX_JSON_DEPTH} levels")
@@ -160,6 +261,8 @@ class RequestBody:
             body = decode_body(bytes(raw), encoding, limit)
             if path in self.strict_paths and scope.get("method") == "POST":
                 check_json(body, headers.get(b"content-type", b"").decode("latin-1"))
+            elif path in self.path_limits and scope.get("method") == "POST":
+                check_non_strict_json_depth(body)
         except BodyError as error:
             await refuse(error.status, error.detail)
             return

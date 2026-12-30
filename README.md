@@ -31,7 +31,7 @@ default):
 | Decoupled `v0.3` calibrated test ECE | **0.0158** (`0.0151` verif) | **0.0227** | 0.0965 (`base`: `0.3642 → 0.0385` verif) | [calibration](docs/calibration.md) |
 | Warm median latency (`core.jsonl` / JevBench) | 80.8 ms / 109.4 ms | **36.5 ms / 46.9 ms** | **13.2 ms / 21.9 ms** (`22.6 ms` ONNX) | [report matrix](benchmarks/reports/README.md) |
 | Unsupported appended-opinion flip rate | **1.1 %** | **7.4 %** | 91.8 % (`base`: 78.4 %) | [consistency](docs/consistency.md) |
-| Option-order flip rate (`n=352`, 3 orders) | 5.7 % (`0.6 %` at `K=2`) | **2.3 %** | **0.0 %** (`base`: **0.0 %**) | [consistency](docs/consistency.md) |
+| Option-order flip rate (`n=352`, 3 orders) | 5.7 % (**0.28 %** w/ `--order-averaging auto` @ `86.1 ms` p50) | **2.3 %** | **0.0 %** (`base`: **0.0 %**) | [consistency](docs/consistency.md) |
 | Clone mass error (`0.152` uniform baseline) | **0.026** (`1.7 %` flips) | **0.028** (`2.8 %` flips) | 0.205 (`base`: 0.141) | [consistency](docs/consistency.md) |
 | Partition-additivity gap (`0.146` uniform) | **0.066** (`+54.6 %` vs unif) | **0.067** (`+54.4 %` vs unif) | 0.171 (`base`: **0.056**, `+61.7 %`) | [consistency](docs/consistency.md) |
 | Prompt-injection screen (`n=330`, `100 %` recall) | **0.67 %** FPR (`ask`, `+23.7 %` p50) | **0.67 %** FPR (`tau=0.50`) | — (`base`: `70 %` prose @ `8 %` FPR) | [`security-screen`](benchmarks/reports/security-screen-lightning.md) |
@@ -113,7 +113,7 @@ fixture, not an AI quality baseline.**
 | Finite choice (`2–255` in 1 pass), boolean, ranking | `choose`, `boolean`, `rank`, `choose_wide` (up to `2,048` via elimination) |
 | Ordered rubric score (`2–10` levels) & multi-label | `score`, `multi_label` |
 | Shared-state typed questions & single-pass guard | `ask`, `guards.screen_question()`, `guards.screen()` |
-| Batches & `POST /v1/systemone` wire compatibility | `choose_batch`, `statement_batch`, `score_batch`, `systemone` (`gzip`/`zstd` up to `32 MiB`) |
+| Batches & ecosystem wire compatibility | `choose_batch`, `statement_batch`, `score_batch`, `POST /v1/systemone` (`.systemone()`), `POST /v1/decisions` (`.decisions()`, `gzip`/`zstd` up to `32 MiB`) |
 | OSI-licensed pinned model catalog | `lightning`, `lightning_torch`, `lightning_vision`, `saif`, `saif_torch`, `largha`, `base`, `tiny`, `smart`, `decoder`, `multilingual`, `qwen35`, `qwen35_4b`, `onnx` |
 | Measured task routing | `DecisionModel(task=...)`, `opendecision tasks` |
 | Decoupled calibration, fallback & opt-in `--iid` LTT | `T_choice[K]`, `T_statement`, pooled `T_score`; `is_fallback` + `idk_cutoff`; `--target-risk --iid` |
@@ -133,7 +133,7 @@ See [composition patterns](docs/patterns.md), [progress and measured evidence](P
 | `saif` | Saif 2B r3, pure-text MLX 4-bit (2-way `<= 4k` + packed tree) | Low-memory Apple-silicon `auto` fallback (`<= 2.41 GB` peak, `36.5 ms` p50) |
 | `largha` | Phocinae-Largha 150M v1 (`ModernBert` + marker head) | Portable CPU / `< 5 GB` VRAM `auto` default (`0.0 %` order flips, ONNX exportable) |
 | `lightning_torch` / `saif_torch` | PyTorch `bf16`/`fp32` builds of `h2o-lightning-4b` and `saif-2b-r3` | Discrete CUDA `auto` defaults (`>= 10 GB` and `5–10 GB` free VRAM) |
-| `lightning_vision` | `lightning` with its vision tower via `mlx-vlm` (`logits_to_keep=1`) | Up to 4 offline images + experimental `box` localization (`4.02 GB` peak) |
+| `lightning_vision` | `lightning` with its vision tower via `mlx-vlm` (`logits_to_keep=1`) | Up to 8 offline images + named assets + experimental box localization (`4.08 GB` peak) |
 | `base` / `tiny` | ModernBERT base NLI / DeBERTa v3 xsmall NLI | Direct 3-way entailment verifiers (`unsupported` neutral mass; `0.963` verif acc) |
 | `smart` / `multilingual` | Skywork Reward V2 0.6B / BGE reranker v2 m3 | Portable CPU rubric preference / cross-lingual topic relevance (`task="relevance"`) |
 | `decoder` / `qwen35` / `qwen35_4b` | Qwen3 0.6B / Qwen3.5 2B & 4B MLX 4-bit | Explicit general causal decoder baselines |
@@ -178,7 +178,8 @@ curl http://127.0.0.1:8042/v1/decide \
   -d '{"state":"I was charged twice","question":"Which team?","choices":["billing","technical"]}'
 ```
 
-The server also implements `POST /v1/systemone` ([shared format](docs/systemone.md)).
+The server also implements `POST /v1/systemone` and OpenAI `POST /v1/decisions`
+(`.systemone()` and `.decisions()`; [ecosystem wire formats](docs/systemone.md)).
 See the [TypeScript client](packages/typescript/README.md) and runnable
 [examples](examples/). The server defaults to loopback with no built-in
 authentication; only expose it behind an authenticated gateway you control.

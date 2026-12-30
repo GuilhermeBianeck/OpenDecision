@@ -21,6 +21,8 @@ from .schemas import PublicModel
 
 BOOTSTRAP_DEFAULT_REPLICATES = 200
 GUARD_TOLERANCE = 1e-12
+MAX_GUARDED_TEMPERATURE = 10.0
+MAX_FEASIBLE_LTT_SAMPLES = 10**12
 CORE_DATASET_SHA256 = "914ad6aaac290b4ba10ef5d40abd5a41b30e0cfe5cd0e3942c0ecdc46c28bfd3"
 EMPIRICAL_NOMINAL_SELECTIVE_ERROR = 0.05
 EMPIRICAL_MIN_COVERAGE = 0.25
@@ -30,6 +32,7 @@ __all__ = [
     "CORE_DATASET_SHA256",
     "CalibrationError",
     "CalibrationProfile",
+    "MAX_FEASIBLE_LTT_SAMPLES",
     "binomial_pvalue",
     "bundled_profile",
     "compute_empirical_cutoffs",
@@ -76,6 +79,9 @@ def binomial_pvalue(errors: int, trials: int, alpha: float) -> float:
     if trials == 0 or errors == trials:
         return 1.0
     alpha_f = float(alpha)
+    if errors == 0:
+        log_p = trials * math.log1p(-alpha_f)
+        return 1.0 if log_p >= 0.0 else min(1.0, math.exp(log_p))
     log_alpha = math.log(alpha_f)
     log_one_minus_alpha = math.log1p(-alpha_f)
     log_n_fact = math.lgamma(trials + 1)
@@ -106,26 +112,56 @@ def ltt_min_accepted_samples(alpha: float, delta: float = 0.05) -> int:
         raise CalibrationError("delta must be finite and strictly between 0 and 1")
     alpha_f = float(alpha)
     delta_f = float(delta)
-    n_min = max(1, int(math.floor(math.log(delta_f) / math.log1p(-alpha_f))))
+    denom = math.log1p(-alpha_f)
+    if denom == 0.0:
+        raise CalibrationError(
+            f"Infeasible LTT sample requirement for alpha={alpha_f:g}, delta={delta_f:g} "
+            f"(exceeds {MAX_FEASIBLE_LTT_SAMPLES:,} samples)"
+        )
+    raw_n = math.log(delta_f) / denom
+    if not math.isfinite(raw_n) or raw_n > MAX_FEASIBLE_LTT_SAMPLES:
+        raise CalibrationError(
+            f"Infeasible LTT sample requirement n_min > {MAX_FEASIBLE_LTT_SAMPLES:,} "
+            f"for alpha={alpha_f:g}, delta={delta_f:g}"
+        )
+    n_min = max(1, int(math.floor(raw_n)))
     while binomial_pvalue(0, n_min, alpha_f) > delta_f:
         n_min += 1
+        if n_min > MAX_FEASIBLE_LTT_SAMPLES:
+            raise CalibrationError(
+                f"Infeasible LTT sample requirement n_min > {MAX_FEASIBLE_LTT_SAMPLES:,} "
+                f"for alpha={alpha_f:g}, delta={delta_f:g}"
+            )
     while n_min > 1 and binomial_pvalue(0, n_min - 1, alpha_f) <= delta_f:
         n_min -= 1
     return n_min
 
 
-def _validate_ltt_certificate_dict(cert: dict[str, Any]) -> None:
+def _validate_ltt_certificate_dict(
+    cert: dict[str, Any],
+    *,
+    allow_by_count: bool = True,
+) -> None:
     if not isinstance(cert, dict):
         raise ValueError("ltt_certificate must be a mapping")
     if cert.get("certified") is not True or cert.get("iid_assumed") is not True:
         raise ValueError("ltt_certificate requires certified=True and iid_assumed=True")
     if cert.get("method") != "fixed_sequence_downward_ltt":
         raise ValueError("ltt_certificate method must be 'fixed_sequence_downward_ltt'")
+    primitive = cert.get("primitive", "choice")
+    if primitive not in ("choice", "statement"):
+        raise ValueError("ltt_certificate primitive must be 'choice' or 'statement'")
+    metric = cert.get("metric", "abstain_threshold")
+    if metric not in ("abstain_threshold", "margin_threshold"):
+        raise ValueError("ltt_certificate metric must be 'abstain_threshold' or 'margin_threshold'")
     target_risk = cert.get("target_risk")
     delta = cert.get("delta")
     if not _is_valid_open_prob(target_risk) or not _is_valid_open_prob(delta):
         raise ValueError("ltt_certificate target_risk and delta must lie in (0, 1)")
-    n_min = ltt_min_accepted_samples(float(target_risk), float(delta))
+    try:
+        n_min = ltt_min_accepted_samples(float(target_risk), float(delta))
+    except CalibrationError as exc:
+        raise ValueError(str(exc)) from exc
     sample_count = cert.get("sample_count")
     accepted_count = cert.get("accepted_count")
     error_count = cert.get("error_count")
@@ -146,17 +182,57 @@ def _validate_ltt_certificate_dict(cert: dict[str, Any]) -> None:
         raise ValueError("ltt_certificate error_count must lie in [0, accepted_count]")
     if not _is_valid_closed_prob(cert.get("certified_threshold")):
         raise ValueError("ltt_certificate certified_threshold must lie in [0, 1]")
-    pval = binomial_pvalue(error_count, accepted_count, float(target_risk))
+    cert_tau = float(cert["certified_threshold"])
+    if metric == "abstain_threshold":
+        if "abstain_threshold" in cert and (
+            not _is_valid_closed_prob(cert.get("abstain_threshold"))
+            or not math.isclose(
+                float(cert["abstain_threshold"]), cert_tau, rel_tol=0.0, abs_tol=1e-12
+            )
+        ):
+            raise ValueError("ltt_certificate abstain_threshold must equal certified_threshold")
+        if cert.get("margin_threshold") is not None:
+            raise ValueError(
+                "ltt_certificate margin_threshold must be null when metric='abstain_threshold'"
+            )
+    else:
+        if "margin_threshold" in cert and (
+            not _is_valid_closed_prob(cert.get("margin_threshold"))
+            or not math.isclose(
+                float(cert["margin_threshold"]), cert_tau, rel_tol=0.0, abs_tol=1e-12
+            )
+        ):
+            raise ValueError("ltt_certificate margin_threshold must equal certified_threshold")
+        if cert.get("abstain_threshold") is not None:
+            raise ValueError(
+                "ltt_certificate abstain_threshold must be null when metric='margin_threshold'"
+            )
+    try:
+        pval = binomial_pvalue(error_count, accepted_count, float(target_risk))
+    except CalibrationError as exc:
+        raise ValueError(str(exc)) from exc
     if pval > float(delta) + GUARD_TOLERANCE:
         raise ValueError("ltt_certificate fails exact binomial p_value <= delta verification")
+    if "p_value" in cert:
+        reported_pval = cert.get("p_value")
+        if not _is_valid_closed_prob(reported_pval) or not math.isclose(
+            float(reported_pval), pval, rel_tol=1e-5, abs_tol=1e-9
+        ):
+            raise ValueError("ltt_certificate p_value does not match exact binomial p-value")
     by_count = cert.get("by_choice_count")
     if by_count is not None:
+        if not allow_by_count:
+            raise ValueError("nested by_choice_count inside sub-certificates is not allowed")
+        if primitive != "choice":
+            raise ValueError("by_choice_count is only valid for choice ltt_certificate")
         if not isinstance(by_count, dict):
             raise ValueError("ltt_certificate.by_choice_count must be a mapping")
         for key, sub_cert in by_count.items():
             if not isinstance(key, str) or not key.isdigit() or int(key) < 2:
                 raise ValueError("by_choice_count keys must be candidate counts >= 2")
-            _validate_ltt_certificate_dict(sub_cert)
+            if isinstance(sub_cert, dict) and sub_cert.get("primitive", "choice") != "choice":
+                raise ValueError("by_choice_count sub-certificates must have primitive='choice'")
+            _validate_ltt_certificate_dict(sub_cert, allow_by_count=False)
 
 
 class CalibrationProfile(PublicModel):
@@ -178,6 +254,7 @@ class CalibrationProfile(PublicModel):
     task_family: str = "general"
     max_length: int = 512
     precision: str = "float32"
+    permutations: int | Literal["auto"] = 1
     dataset_sha256: str | None = None
     split: Literal["calibration"] = "calibration"
     sample_count: int = Field(ge=1)
@@ -193,6 +270,12 @@ class CalibrationProfile(PublicModel):
 
     @model_validator(mode="after")
     def valid_temperatures(self) -> CalibrationProfile:
+        if self.permutations != "auto" and (
+            isinstance(self.permutations, bool)
+            or not isinstance(self.permutations, int)
+            or self.permutations < 1
+        ):
+            raise ValueError("permutations must be a positive integer or 'auto'")
         for key, value in (self.temperatures or {}).items():
             if not key.isdigit() or int(key) < 2:
                 raise ValueError("temperatures keys must be candidate counts of at least two")
@@ -270,11 +353,20 @@ class CalibrationProfile(PublicModel):
     def certified_cutoff(
         self,
         option_count: int | str | None = None,
+        *,
+        primitive: Literal["choice", "statement"] = "choice",
     ) -> dict[str, Any] | None:
         """Opt-in i.i.d. downward LTT certificate, or ``None`` when uncertified."""
+        if primitive not in ("choice", "statement"):
+            raise ValueError("primitive must be 'choice' or 'statement'")
         if self.ltt_certificate is None:
             return None
+        cert_primitive = self.ltt_certificate.get("primitive", "choice")
+        if cert_primitive != primitive:
+            return None
         key = self._normalize_cutoff_key(option_count)
+        if primitive == "statement":
+            return dict(self.ltt_certificate) if key == "pooled" else None
         if key == "pooled":
             return dict(self.ltt_certificate)
         by_count = self.ltt_certificate.get("by_choice_count")
@@ -555,6 +647,11 @@ def _fit_guarded_scalar(
 ) -> tuple[float, dict[str, Any]]:
     """Fit scalar temperature with group-clustered bootstrap and strict validation ECE guard."""
     raw_temp = _minimize(rows, labels)
+    cal_acc = mean(
+        1.0 if max(range(len(r)), key=r.__getitem__) == lbl else 0.0 for r, lbl in zip(rows, labels)
+    )
+    cal_chance = mean(1.0 / len(r) for r in rows)
+    near_chance_extreme = raw_temp > MAX_GUARDED_TEMPERATURE and cal_acc <= cal_chance + 0.02
     clusters, cluster_source = _resolve_clusters(len(rows), cluster_ids, seed_ids)
     n_clusters = len(clusters)
 
@@ -604,6 +701,11 @@ def _fit_guarded_scalar(
             seed=seed + 10_000,
         )
         if guard_ece:
+            val_acc = mean(
+                1.0 if max(range(len(r)), key=r.__getitem__) == lbl else 0.0
+                for r, lbl in zip(validation_rows, validation_labels)
+            )
+            val_chance = mean(1.0 / len(r) for r in validation_rows)
             reasons: list[str] = []
             if ece_cand > ece_base + GUARD_TOLERANCE:
                 reasons.append("validation_ece_regressed")
@@ -614,10 +716,18 @@ def _fit_guarded_scalar(
                     reasons.append("validation_brier_regressed")
                 if nll_cand > nll_base + GUARD_TOLERANCE:
                     reasons.append("validation_nll_regressed")
+            if raw_temp > MAX_GUARDED_TEMPERATURE and (
+                cal_acc <= cal_chance + 0.02 or val_acc <= val_chance + 0.05
+            ):
+                reasons.append("extreme_damping_near_chance")
             if reasons:
                 rejected = True
                 reject_reason = ",".join(reasons)
-        selected_temp = baseline_temp if rejected else raw_temp
+        selected_temp = (
+            baseline_temp
+            if rejected
+            else (min(raw_temp, MAX_GUARDED_TEMPERATURE) if guard_ece else raw_temp)
+        )
         validation_diag = {
             "source": "validation_split",
             "sample_count": len(validation_rows),
@@ -626,7 +736,9 @@ def _fit_guarded_scalar(
             "baseline_temperature": baseline_temp,
             "ece_baseline": ece_base,
             "ece_candidate": ece_cand,
-            "ece_selected": ece_base if rejected else ece_cand,
+            "ece_selected": ece_base
+            if rejected
+            else _ece(validation_rows, validation_labels, selected_temp),
             "bootstrap_ece_baseline": boot_base,
             "bootstrap_ece_candidate": boot_cand,
             "bootstrap_ece_delta_mean": boot_delta,
@@ -636,18 +748,23 @@ def _fit_guarded_scalar(
             "nll_baseline": nll_base,
             "nll_candidate": nll_cand,
         }
-    elif cluster_source != "row" and n_clusters >= 2 and all(oob_temps_by_cluster):
-        per_row_oob_temp = [baseline_temp] * len(rows)
-        for cid, member_indexes in enumerate(clusters):
+    elif cluster_source != "row" and n_clusters >= 2 and any(oob_temps_by_cluster):
+        oob_cids = [cid for cid, draws in enumerate(oob_temps_by_cluster) if draws]
+        oob_rows: list[Sequence[float]] = []
+        oob_labels: list[int] = []
+        per_row_oob_temp: list[float] = []
+        for cid in oob_cids:
             t_oob = float(percentile(oob_temps_by_cluster[cid], 0.50))
-            for idx in member_indexes:
-                per_row_oob_temp[idx] = t_oob
-        oob_ece_base = _ece(rows, labels, baseline_temp)
-        oob_ece_cand = _ece(rows, labels, per_row_oob_temp)
-        oob_brier_base = _brier(rows, labels, baseline_temp)
-        oob_brier_cand = _brier(rows, labels, per_row_oob_temp)
-        oob_nll_base = _nll(rows, labels, baseline_temp)
-        oob_nll_cand = _nll(rows, labels, per_row_oob_temp)
+            for idx in clusters[cid]:
+                oob_rows.append(rows[idx])
+                oob_labels.append(labels[idx])
+                per_row_oob_temp.append(t_oob)
+        oob_ece_base = _ece(oob_rows, oob_labels, baseline_temp)
+        oob_ece_cand = _ece(oob_rows, oob_labels, per_row_oob_temp)
+        oob_brier_base = _brier(oob_rows, oob_labels, baseline_temp)
+        oob_brier_cand = _brier(oob_rows, oob_labels, per_row_oob_temp)
+        oob_nll_base = _nll(oob_rows, oob_labels, baseline_temp)
+        oob_nll_cand = _nll(oob_rows, oob_labels, per_row_oob_temp)
         if guard_ece:
             reasons = []
             if oob_ece_cand > oob_ece_base + GUARD_TOLERANCE:
@@ -657,14 +774,20 @@ def _fit_guarded_scalar(
                     reasons.append("oob_cluster_brier_regressed")
                 if oob_nll_cand > oob_nll_base + GUARD_TOLERANCE:
                     reasons.append("oob_cluster_nll_regressed")
+            if near_chance_extreme:
+                reasons.append("extreme_damping_near_chance")
             if reasons:
                 rejected = True
                 reject_reason = ",".join(reasons)
-        selected_temp = baseline_temp if rejected else raw_temp
+        selected_temp = (
+            baseline_temp
+            if rejected
+            else (min(raw_temp, MAX_GUARDED_TEMPERATURE) if guard_ece else raw_temp)
+        )
         validation_diag = {
             "source": "oob_clusters",
-            "sample_count": len(rows),
-            "cluster_count": n_clusters,
+            "sample_count": len(oob_rows),
+            "cluster_count": len(oob_cids),
             "cluster_key": cluster_source,
             "baseline_temperature": baseline_temp,
             "ece_baseline": oob_ece_base,
@@ -676,7 +799,14 @@ def _fit_guarded_scalar(
             "nll_candidate": oob_nll_cand,
         }
     else:
-        selected_temp = raw_temp
+        if guard_ece and cluster_source != "row" and near_chance_extreme:
+            rejected = True
+            reject_reason = "extreme_damping_near_chance"
+            selected_temp = baseline_temp
+        elif guard_ece:
+            selected_temp = min(raw_temp, MAX_GUARDED_TEMPERATURE)
+        else:
+            selected_temp = raw_temp
 
     diag: dict[str, Any] = {
         "sample_count": len(rows),
@@ -715,6 +845,7 @@ def fit_temperature(
     dataset_sha256: str | None = None,
     max_length: int = 512,
     precision: str = "float32",
+    permutations: int | Literal["auto"] = 1,
     per_choice_count: bool = True,
     min_rows_per_count: int = 25,
     cluster_ids: Sequence[str] | None = None,
@@ -884,11 +1015,13 @@ def fit_temperature(
                     val_grouped[len(row)].append(index)
 
             fitted_buckets: dict[str, float] = {}
+            sub_data_by_count: dict[str, tuple[list[Sequence[float]], list[int]]] = {}
             for count, indexes in sorted(grouped.items()):
                 if len(indexes) < min_rows_per_count:
                     continue
                 sub_rows = [score_rows[i] for i in indexes]
                 sub_labels = [labels[i] for i in indexes]
+                sub_data_by_count[str(count)] = (sub_rows, sub_labels)
                 sub_cids = [cluster_ids[i] for i in indexes] if cluster_ids is not None else None
                 sub_sids = [seed_ids[i] for i in indexes] if seed_ids is not None else None
 
@@ -923,6 +1056,7 @@ def fit_temperature(
                     replicates=bootstrap_replicates,
                     seed=bootstrap_seed + 100 * count,
                     guard_ece=guard_ece,
+                    guard_brier_nll=True,
                 )
                 fitted_buckets[str(count)] = bucket_temp
                 by_count_diag[str(count)] = bucket_diag
@@ -955,6 +1089,19 @@ def fit_temperature(
                     ):
                         fitted_buckets = {k: temperature for k in fitted_buckets}
                         choice_diag["per_count_combined_rejected"] = True
+                        for k_str, b_diag in by_count_diag.items():
+                            b_diag["selected_temperature"] = temperature
+                            if not b_diag["rejected"]:
+                                b_diag["rejected"] = True
+                                b_diag["fallback"] = "pooled_choice"
+                                b_diag["reject_reason"] = "per_count_combined_ece_regressed"
+                            s_rows, s_labels = sub_data_by_count[k_str]
+                            b_diag["calibration"]["ece_after"] = _ece(s_rows, s_labels, temperature)
+                            b_diag["calibration"]["nll_after"] = _nll(s_rows, s_labels, temperature)
+                            if b_diag.get("validation") is not None:
+                                b_diag["validation"]["ece_selected"] = b_diag["validation"][
+                                    "ece_baseline"
+                                ]
                 temperatures = fitted_buckets
 
         choice_diag["by_count"] = by_count_diag or None
@@ -1056,6 +1203,7 @@ def fit_temperature(
         task_family=task_family,
         max_length=max_length,
         precision=precision,
+        permutations=permutations,
         dataset_sha256=dataset_sha256,
         sample_count=total_samples,
         choice_count_min=choice_min,
@@ -1233,6 +1381,7 @@ def fit_ltt_cutoff(
     profile: CalibrationProfile | None = None,
     temperature: float | dict[int, float] = 1.0,
     metric: Literal["abstain_threshold", "margin_threshold"] = "abstain_threshold",
+    primitive: Literal["choice", "statement"] = "choice",
     thresholds: Sequence[float] | None = None,
     grid_size: int = 1000,
     cluster_ids: Sequence[str] | None = None,
@@ -1263,6 +1412,8 @@ def fit_ltt_cutoff(
         raise CalibrationError("delta must be finite and strictly between 0 and 1")
     if metric not in ("abstain_threshold", "margin_threshold"):
         raise CalibrationError("metric must be 'abstain_threshold' or 'margin_threshold'")
+    if primitive not in ("choice", "statement"):
+        raise CalibrationError("primitive must be 'choice' or 'statement'")
     if profile is not None and temperature != 1.0:
         raise CalibrationError("Pass either profile or temperature, not both")
     if not score_rows or len(score_rows) != len(labels):
@@ -1373,6 +1524,7 @@ def fit_ltt_cutoff(
         "certified": True,
         "method": "fixed_sequence_downward_ltt",
         "iid_assumed": True,
+        "primitive": primitive,
         "metric": metric,
         "target_risk": alpha_f,
         "delta": delta_f,
@@ -1398,6 +1550,26 @@ def fit_ltt_cutoff(
 BUNDLED_PROFILES = Path(__file__).parent / "profiles"
 
 
+def _infer_expected_precision(backend: object) -> str | None:
+    """Infer target precision for a lazy backend without loading model weights."""
+    precision = getattr(backend, "precision", None)
+    if isinstance(precision, str) and precision:
+        return precision
+    device = getattr(backend, "device", None)
+    if not isinstance(device, str) or not device:
+        return None
+    if device != "auto":
+        return "bfloat16" if device.startswith(("mps", "cuda")) else "float32"
+    try:
+        import torch
+
+        from .backends.transformers import default_precision, select_device
+
+        return default_precision(select_device("auto", torch))
+    except Exception:
+        return "float32"
+
+
 def bundled_profile(
     backend: object, *, template: str, max_length: int
 ) -> CalibrationProfile | None:
@@ -1408,13 +1580,29 @@ def bundled_profile(
     template, context length or precision the backend runs uncalibrated, exactly
     as without a shipped profile.
     """
+    from .backends.catalog import MODEL_SPECS
+
     name = getattr(backend, "name", "")
-    precision = getattr(backend, "precision", None)
+    precision = _infer_expected_precision(backend)
     # Shipped profiles are fitted on single-order scores; fixed multi-order
     # averaging flattens every distribution, whereas margin-gated "auto" keeps
     # single-order scores on confident fast-path decisions and statements.
     if not name or precision is None or getattr(backend, "permutations", 1) not in (1, "auto"):
         return None
+    spec = MODEL_SPECS.get(name)
+    if spec is not None:
+        if hasattr(backend, "two_way") and bool(getattr(backend, "two_way")) != bool(
+            spec.get("two_way", False)
+        ):
+            return None
+        if hasattr(backend, "prompt_format") and getattr(backend, "prompt_format") != spec.get(
+            "prompt_format"
+        ):
+            return None
+        if hasattr(backend, "reread_below") and getattr(backend, "reread_below") != spec.get(
+            "reread_below"
+        ):
+            return None
     expected = {
         "backend": name,
         "model": getattr(backend, "model_id", None),
@@ -1430,6 +1618,8 @@ def bundled_profile(
         if not candidate.is_file():
             continue
         profile = CalibrationProfile.load(candidate)
+        if profile.permutations not in (1, "auto"):
+            continue
         if all(getattr(profile, key) == value for key, value in expected.items()):
             return profile
     return None

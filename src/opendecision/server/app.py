@@ -46,13 +46,23 @@ from opendecision.schemas import (
     TruncationMode,
     validate_state,
 )
-from opendecision.server.body import RequestBody
+from opendecision.server.body import MAX_JSON_DEPTH, RequestBody
 from opendecision.systemone import SystemOneRequest, SystemOneResponse, answer
 
 MAX_BATCH_SIZE = 64
-# The shared decision format allows long states and many options per request.
+# Decision endpoints accept up to 2 MiB text states (#69) and up to 8 base64 images (#63).
+DECISION_MAX_BODY_BYTES = 33_554_432
 SYSTEMONE_PATH = "/v1/systemone"
-SYSTEMONE_MAX_BODY_BYTES = 33_554_432
+SYSTEMONE_MAX_BODY_BYTES = DECISION_MAX_BODY_BYTES
+NATIVE_DECISION_PATHS: tuple[str, ...] = (
+    "/v1/decide",
+    "/v1/decide/batch",
+    "/v1/ask",
+    "/v1/boolean",
+    "/v1/score",
+    "/v1/rank",
+    "/v1/multi-label",
+)
 
 
 class BatchRequest(BaseModel):
@@ -239,6 +249,7 @@ def create_app(
     app.add_middleware(
         RequestBody,
         path_limits={
+            **dict.fromkeys(NATIVE_DECISION_PATHS, DECISION_MAX_BODY_BYTES),
             SYSTEMONE_PATH: SYSTEMONE_MAX_BODY_BYTES,
             DECISIONS_PATH: DECISIONS_MAX_BODY_BYTES,
         },
@@ -257,6 +268,13 @@ def create_app(
             yield app.state.engine
         finally:
             slots.release()
+
+    @app.exception_handler(RecursionError)
+    async def recursion_error_handler(_request: Any, _error: RecursionError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": f"JSON nesting exceeds {MAX_JSON_DEPTH} levels"},
+        )
 
     @app.exception_handler(ValueError)
     async def request_semantics_error_handler(_request: Any, error: ValueError) -> JSONResponse:

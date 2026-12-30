@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
 import math
+import os
+import platform
 import threading
 import time
 from pathlib import Path
@@ -12,10 +15,12 @@ from .calibration import CalibrationProfile, bundled_profile
 from .confidence import margin, softmax
 from .decisions_openai import OpenAIDecisionsRequest, OpenAIDecisionsResponse
 from .decisions_openai import answer as answer_decisions
-from .errors import BackendError, CalibrationError
+from .errors import BackendError, CalibrationError, InputTooLongError
 from .images import validate_images
 from .schemas import (
     MAX_QUESTIONS_PER_STATE,
+    MAX_STATE_CHARACTERS,
+    MAX_STRICT_STATE_CHARACTERS,
     TRUNCATION_MODES,
     Answer,
     BooleanQuestion,
@@ -38,6 +43,7 @@ from .schemas import (
     WideDecisionRequest,
     evaluate_fallback,
     render_state,
+    resolve_fallback_choice,
     validate_state,
 )
 from .systemone import SystemOneRequest, SystemOneResponse
@@ -69,6 +75,45 @@ def _pass_metadata(
     if image_reread is not None:
         meta["image_reread"] = image_reread
     return meta
+
+
+def _select_task_backend(task: str, device: str) -> str:
+    """Resolve a task profile's backend for the current platform, target device, and free VRAM."""
+    from . import memory
+    from .backends.catalog import MODEL_SPECS
+    from .registry import _cuda_available, _resolve_name
+    from .routing import recommend
+
+    profile = recommend(task)
+    apple = memory._detect_os() == "Darwin" and platform.machine() == "arm64"
+    if apple and device in {"auto", "mps"}:
+        return profile.backend
+    if device == "cpu":
+        return profile.portable_backend
+    is_cuda = (
+        device == "cuda"
+        or device.startswith("cuda:")
+        or (not apple and device == "auto" and _cuda_available())
+    )
+    if is_cuda:
+        if profile.backend == profile.portable_backend:
+            return profile.backend
+        cuda_device = device if (device == "cuda" or device.startswith("cuda:")) else "cuda"
+        resolved_torch = _resolve_name(profile.backend, cuda_device)
+        spec = MODEL_SPECS.get(resolved_torch)
+        if spec is None:
+            return profile.portable_backend
+        if os.environ.get("OPENDECISION_SKIP_MEMORY_CHECK") == "1":
+            return profile.backend
+        avail = memory.available_memory_bytes(cuda_device)
+        if avail is not None:
+            try:
+                memory.check_memory(spec, available=avail, device=cuda_device)
+                return profile.backend
+            except BackendError:
+                return profile.portable_backend
+        return profile.portable_backend
+    return profile.portable_backend
 
 
 class DecisionModel:
@@ -103,14 +148,14 @@ class DecisionModel:
         Pass ``task`` instead of ``name`` to select the backend measured best for a
         question shape; see :mod:`opendecision.routing` for the table and its evidence.
         """
-        from .backends.decoder import validate_order_options, validate_reread_options
-        from .backends.vision_mlx import validate_image_reread_below
         from .registry import create_backend
         from .routing import recommend
 
         if truncation not in TRUNCATION_MODES:
             raise ValueError(f"truncation must be one of {TRUNCATION_MODES}, got {truncation!r}")
         if permutations is not _UNSET or order_cutoff is not _UNSET:
+            from .backends.decoder import validate_order_options
+
             validate_order_options(
                 1 if permutations is _UNSET else permutations,
                 None if order_cutoff is _UNSET else order_cutoff,
@@ -120,6 +165,8 @@ class DecisionModel:
             if order_cutoff is not _UNSET:
                 backend_options = {**backend_options, "order_cutoff": order_cutoff}
         if reread_below is not _UNSET or reread_max_tokens is not _UNSET:
+            from .backends.decoder import validate_reread_options
+
             validate_reread_options(
                 None if reread_below is _UNSET else reread_below,
                 None if reread_max_tokens is _UNSET else reread_max_tokens,
@@ -129,13 +176,18 @@ class DecisionModel:
             if reread_max_tokens is not _UNSET:
                 backend_options = {**backend_options, "reread_max_tokens": reread_max_tokens}
         if image_reread_below is not _UNSET:
+            from .backends.vision_mlx import validate_image_reread_below
+
             validate_image_reread_below(image_reread_below)
             backend_options = {**backend_options, "image_reread_below": image_reread_below}
         if name is not None and task is not None:
             raise ValueError("Pass either name or task, not both")
         self.task = task
         if task is not None:
-            name = recommend(task).backend
+            if backend is not None:
+                name = recommend(task).backend
+            else:
+                name = _select_task_backend(task, device)
         elif name is None:
             name = "auto"
 
@@ -167,11 +219,13 @@ class DecisionModel:
             max_length if max_length is not None else getattr(self.backend, "max_length", 512)
         )
         self.batch_size = batch_size
+        self._used_bundled_profile = False
         if calibration is None:
             # A backend may ship a measured default profile; False opts out.
             self.calibration = bundled_profile(
                 self.backend, template=self.template, max_length=self.max_length
             )
+            self._used_bundled_profile = True
         elif calibration is False:
             self.calibration = None
         elif isinstance(calibration, (str, Path)):
@@ -180,23 +234,51 @@ class DecisionModel:
             self.calibration = calibration
         self._lock = threading.Lock()
         if self.calibration is not None:
-            # A profile is bound to the precision actually used, which resolves with
-            # the device, so load now rather than compare against an unresolved None.
-            if getattr(self.backend, "precision", "") is None:
-                self.backend.ensure_loaded()
-            expected = {
-                "backend": self.backend.name,
-                "model": self.backend.model_id,
-                "revision": self.backend.revision,
-                "template": self.template,
-                "max_length": self.max_length,
-                "precision": self.backend.precision,
-            }
-            mismatched = [
-                k for k, value in expected.items() if getattr(self.calibration, k) != value
-            ]
-            if mismatched:
-                raise CalibrationError("Calibration identity mismatch: " + ", ".join(mismatched))
+            if not self._used_bundled_profile:
+                # An explicit profile is bound to the precision actually used, which resolves with
+                # the device, so load now rather than compare against an unresolved None.
+                if getattr(self.backend, "precision", "") is None:
+                    self.backend.ensure_loaded()
+                self._verify_calibration_identity(allow_unresolved_precision=False)
+            else:
+                self._verify_calibration_identity(allow_unresolved_precision=True)
+
+    def _verify_calibration_identity(self, *, allow_unresolved_precision: bool) -> None:
+        if self.calibration is None:
+            return
+        expected: dict[str, Any] = {
+            "backend": self.backend.name,
+            "model": self.backend.model_id,
+            "revision": self.backend.revision,
+            "template": self.template,
+            "max_length": self.max_length,
+        }
+        backend_precision = getattr(self.backend, "precision", None)
+        if backend_precision is not None or not allow_unresolved_precision:
+            expected["precision"] = backend_precision
+        mismatched = [k for k, value in expected.items() if getattr(self.calibration, k) != value]
+        backend_perms = getattr(self.backend, "permutations", 1)
+        profile_perms = getattr(self.calibration, "permutations", 1)
+        perms_match = (
+            backend_perms in (1, "auto")
+            if profile_perms in (1, "auto")
+            else backend_perms == profile_perms
+        )
+        if not perms_match:
+            mismatched.append("permutations")
+        if mismatched:
+            raise CalibrationError("Calibration identity mismatch: " + ", ".join(mismatched))
+
+    def _refresh_bundled_calibration_if_needed(self) -> None:
+        if not self._used_bundled_profile:
+            return
+        actual_precision = getattr(self.backend, "precision", None)
+        if actual_precision is None:
+            return
+        if self.calibration is None or self.calibration.precision != actual_precision:
+            self.calibration = bundled_profile(
+                self.backend, template=self.template, max_length=self.max_length
+            )
 
     @property
     def load_time_ms(self) -> float | None:
@@ -208,6 +290,18 @@ class DecisionModel:
         if resolved not in TRUNCATION_MODES:
             raise ValueError(f"truncation must be one of {TRUNCATION_MODES}, got {resolved!r}")
         return resolved
+
+    def _precheck_strict_state(self, state: Any, mode: TruncationMode) -> None:
+        if mode != "error":
+            return
+        try:
+            rendered = render_state(state)
+        except ValueError:
+            return
+        if MAX_STRICT_STATE_CHARACTERS < len(rendered) <= MAX_STATE_CHARACTERS:
+            raise InputTooLongError(
+                f"state renders to more than {MAX_STRICT_STATE_CHARACTERS} characters"
+            )
 
     def _bind_decision_request(self, request: DecisionRequest) -> DecisionRequest:
         mode = self._effective_truncation(request.truncation)
@@ -262,6 +356,8 @@ class DecisionModel:
         truncation: TruncationMode | None = None,
     ) -> DecisionResult:
         """Score choices; abstain below either optional probability or margin threshold."""
+        mode = self._effective_truncation(truncation)
+        self._precheck_strict_state(state, mode)
         payload: dict[str, Any] = {
             "state": state,
             "question": question,
@@ -270,7 +366,7 @@ class DecisionModel:
             "margin_threshold": margin_threshold,
             "idk_cutoff": idk_cutoff,
             "include_raw_scores": include_raw_scores,
-            "truncation": truncation,
+            "truncation": mode,
             "images": images or [],
         }
         if assets is not None:
@@ -280,6 +376,13 @@ class DecisionModel:
 
     def choose_batch(self, requests: list[DecisionRequest]) -> list[DecisionResult]:
         """Score a request batch. Latency is shared batch wall time, not a percentile sample."""
+        for raw_req in requests:
+            if isinstance(raw_req, dict) and "state" in raw_req:
+                raw_mode = raw_req.get("truncation")
+                if raw_mode in (None, *TRUNCATION_MODES):
+                    self._precheck_strict_state(
+                        raw_req["state"], self._effective_truncation(raw_mode)
+                    )
         validated = [
             self._bind_decision_request(DecisionRequest.model_validate(request))
             for request in requests
@@ -288,11 +391,17 @@ class DecisionModel:
             return []
         if len(validated) > 1024:
             raise ValueError("at most 1024 requests per batch")
+        for req in validated:
+            if len(req.choices) > self.max_choices:
+                raise ValueError(
+                    f"backend {self.backend.name!r} accepts at most {self.max_choices} choices in one pass; use choose_wide"
+                )
         self._check_images(validated)
         started = time.perf_counter()
         with self._lock:
             inference_start = time.perf_counter()
             rows = self.backend.score_batch(validated)
+            self._refresh_bundled_calibration_if_needed()
             inference_ms = (time.perf_counter() - inference_start) * 1000
             if len(rows) != len(validated):
                 raise BackendError("Backend returned the wrong number of score rows")
@@ -452,8 +561,18 @@ class DecisionModel:
 
     @property
     def supports_statements(self) -> bool:
-        """True when the backend judges statements as entailed, neutral or contradicted."""
+        """True when the backend judges statements directly rather than via generic choice."""
         return bool(getattr(self.backend, "supports_statements", False))
+
+    @property
+    def supports_unsupported(self) -> bool:
+        """True when statement scoring produces genuine 3-way NLI neutral/unsupported mass."""
+        if not self.supports_statements:
+            return False
+        explicit = getattr(self.backend, "supports_unsupported", None)
+        if explicit is not None:
+            return bool(explicit)
+        return getattr(self.backend, "family", None) == "nli"
 
     def choose_wide(
         self,
@@ -483,7 +602,9 @@ class DecisionModel:
         which reached the end. When every candidate fits one round this is
         exactly ``choose``.
         """
+        wide_started = time.perf_counter()
         mode = self._effective_truncation(truncation)
+        self._precheck_strict_state(state, mode)
         request = WideDecisionRequest(
             state=state,
             question=question,
@@ -501,59 +622,103 @@ class DecisionModel:
             raise ValueError(
                 f"shortlist ({limit}) cannot exceed backend max_choices ({self.max_choices})"
             )
-        pool = list(request.choices)
+
         rounds = 0
-        while len(pool) > limit:
-            rounds += 1
-            groups = [pool[i : i + limit] for i in range(0, len(pool), limit)]
-            # Keep enough from each group that the next round is strictly smaller.
-            keep = max(1, limit // len(groups)) if len(groups) > 1 else 1
-            multi_indexes = [idx for idx, group in enumerate(groups) if len(group) > 1]
-            batch_results = (
-                self.choose_batch(
-                    [
-                        DecisionRequest(
-                            state=state,
-                            question=question,
-                            choices=groups[idx],
-                            truncation=mode,
-                        )
-                        for idx in multi_indexes
-                    ]
-                )
-                if multi_indexes
-                else []
+        intermediate_results: list[DecisionResult] = []
+        round_call_latencies_ms = 0.0
+
+        if len(request.choices) <= limit:
+            pool: list[Any] = list(request.choices)
+        else:
+            fb_label, _ = resolve_fallback_choice(
+                request.choices,
+                allow_canonical=(idk_cutoff is not None),
             )
-            by_group_index = dict(zip(multi_indexes, batch_results))
-            survivors: list[Any] = []
-            for idx, group in enumerate(groups):
-                if len(group) == 1:
-                    survivors.extend(group)
-                    continue
-                scored = by_group_index[idx]
-                ordered_labels = [
-                    label
-                    for label, _ in sorted(
-                        scored.probabilities.items(), key=lambda item: (-item[1], item[0])
-                    )[:keep]
-                ]
-                by_label = {(c.label if isinstance(c, ChoiceOption) else c): c for c in group}
-                survivors.extend(by_label[label] for label in ordered_labels)
-            if len(survivors) >= len(pool):  # no progress; stop rather than loop
-                pool = survivors[:limit]
-                break
-            pool = survivors
-        explicit_fallback = next(
-            (c for c in request.choices if isinstance(c, ChoiceOption) and c.is_fallback),
-            None,
-        )
-        if explicit_fallback is not None and all(
-            (c.label if isinstance(c, ChoiceOption) else c) != explicit_fallback.label for c in pool
-        ):
-            if len(pool) >= limit:
-                pool = [*pool[:-1], explicit_fallback]
+            fb_item = (
+                next(
+                    c
+                    for c in request.choices
+                    if (c.label if isinstance(c, ChoiceOption) else c) == fb_label
+                )
+                if fb_label is not None
+                else None
+            )
+            real_pool: list[Any] = [
+                c
+                for c in request.choices
+                if fb_label is None or (c.label if isinstance(c, ChoiceOption) else c) != fb_label
+            ]
+
+            while len(real_pool) > limit:
+                rounds += 1
+                groups = [real_pool[i : i + limit] for i in range(0, len(real_pool), limit)]
+                # Keep enough from each group that the next round is strictly smaller.
+                keep = max(1, limit // len(groups)) if len(groups) > 1 else 1
+                multi_indexes = [idx for idx, group in enumerate(groups) if len(group) > 1]
+                batch_results = (
+                    self.choose_batch(
+                        [
+                            DecisionRequest(
+                                state=state,
+                                question=question,
+                                choices=groups[idx],
+                                truncation=mode,
+                            )
+                            for idx in multi_indexes
+                        ]
+                    )
+                    if multi_indexes
+                    else []
+                )
+                if batch_results:
+                    intermediate_results.extend(batch_results)
+                    round_call_latencies_ms += batch_results[0].latency_ms
+                by_group_index = dict(zip(multi_indexes, batch_results))
+                survivors: list[Any] = []
+                for idx, group in enumerate(groups):
+                    if len(group) == 1:
+                        survivors.extend(group)
+                        continue
+                    scored = by_group_index[idx]
+                    ordered_labels = [
+                        label
+                        for label, _ in sorted(
+                            scored.probabilities.items(), key=lambda item: (-item[1], item[0])
+                        )[:keep]
+                    ]
+                    by_label = {(c.label if isinstance(c, ChoiceOption) else c): c for c in group}
+                    survivors.extend(by_label[label] for label in ordered_labels)
+                if len(survivors) >= len(real_pool):  # no progress; stop rather than loop
+                    real_pool = survivors[:limit]
+                    break
+                real_pool = survivors
+
+            if fb_item is not None:
+                if len(real_pool) >= limit:
+                    rounds += 1
+                    trim_res = self.choose(
+                        state=state,
+                        question=question,
+                        choices=real_pool,
+                        truncation=mode,
+                    )
+                    intermediate_results.append(trim_res)
+                    round_call_latencies_ms += trim_res.latency_ms
+                    top_labels = [
+                        label
+                        for label, _ in sorted(
+                            trim_res.probabilities.items(),
+                            key=lambda item: (-item[1], item[0]),
+                        )[: limit - 1]
+                    ]
+                    by_label = {
+                        (c.label if isinstance(c, ChoiceOption) else c): c for c in real_pool
+                    }
+                    real_pool = [by_label[label] for label in top_labels]
+                pool = [*real_pool, fb_item]
             else:
-                pool = [*pool, explicit_fallback]
+                pool = real_pool
+
         final = self.choose(
             state=state,
             question=question,
@@ -564,18 +729,43 @@ class DecisionModel:
             include_raw_scores=include_raw_scores,
             truncation=mode,
         )
+        all_results = [*intermediate_results, final]
+        total_passes = sum(int(r.metadata.get("passes_per_decision", 1)) for r in all_results)
+        total_orders = sum(int(r.metadata.get("orders_evaluated", 1)) for r in all_results)
+        total_reread_tokens = sum(
+            int(r.metadata.get("reread_input_tokens", 0)) for r in all_results
+        )
+        total_order_tokens = sum(
+            int(r.metadata.get("order_averaging_input_tokens", 0)) for r in all_results
+        )
+        any_truncated = any(bool(r.metadata.get("truncated", False)) for r in all_results)
+        total_wall_ms = (time.perf_counter() - wide_started) * 1000
+        total_latency_ms = (
+            final.latency_ms
+            if not intermediate_results
+            else max(total_wall_ms, round_call_latencies_ms + final.latency_ms)
+        )
+        merged_meta: dict[str, Any] = {
+            **final.metadata,
+            "truncated": any_truncated,
+            "passes_per_decision": total_passes,
+            "orders_evaluated": total_orders,
+            "selection": "elimination",
+            "candidates_considered": len(request.choices),
+            "elimination_rounds": rounds,
+            "finalists": len(pool),
+            "distribution_scope": (
+                "all" if rounds == 0 else "finalists only, not every candidate supplied"
+            ),
+        }
+        if total_reread_tokens > 0:
+            merged_meta["reread_input_tokens"] = total_reread_tokens
+        if total_order_tokens > 0:
+            merged_meta["order_averaging_input_tokens"] = total_order_tokens
         return final.model_copy(
             update={
-                "metadata": {
-                    **final.metadata,
-                    "selection": "elimination",
-                    "candidates_considered": len(request.choices),
-                    "elimination_rounds": rounds,
-                    "finalists": len(pool),
-                    "distribution_scope": (
-                        "all" if rounds == 0 else "finalists only, not every candidate supplied"
-                    ),
-                }
+                "latency_ms": total_latency_ms,
+                "metadata": merged_meta,
             }
         )
 
@@ -604,13 +794,15 @@ class DecisionModel:
         ``unsupported_threshold`` abstains above it. Other backends score a
         two-way ``yes``/``no`` choice and cannot honour ``unsupported_threshold``.
         """
+        mode = self._effective_truncation(truncation)
+        self._precheck_strict_state(state, mode)
         payload: dict[str, Any] = {
             "state": state,
             "statement": question,
             "abstain_threshold": abstain_threshold,
             "margin_threshold": margin_threshold,
             "unsupported_threshold": unsupported_threshold,
-            "truncation": truncation,
+            "truncation": mode,
             "images": images or [],
         }
         if assets is not None:
@@ -620,6 +812,13 @@ class DecisionModel:
 
     def statement_batch(self, requests: list[StatementRequest]) -> list[BooleanResult]:
         """Score independent statements; each result is its own yes/no distribution."""
+        for raw_req in requests:
+            if isinstance(raw_req, dict) and "state" in raw_req:
+                raw_mode = raw_req.get("truncation")
+                if raw_mode in (None, *TRUNCATION_MODES):
+                    self._precheck_strict_state(
+                        raw_req["state"], self._effective_truncation(raw_mode)
+                    )
         validated = [
             self._bind_statement_request(StatementRequest.model_validate(request))
             for request in requests
@@ -640,6 +839,7 @@ class DecisionModel:
             with self._lock:
                 inference_start = time.perf_counter()
                 rows = self.backend.score_batch(choice_requests)
+                self._refresh_bundled_calibration_if_needed()
                 inference_ms = (time.perf_counter() - inference_start) * 1000
                 if len(rows) != len(choice_requests):
                     raise BackendError("Backend returned the wrong number of score rows")
@@ -704,10 +904,18 @@ class DecisionModel:
                     )
                 ]
             return [self._boolean_result(result) for result in decisions]
+        if not self.supports_unsupported and any(
+            r.unsupported_threshold is not None for r in validated
+        ):
+            raise ValueError(
+                f"unsupported_threshold requires 3-way NLI statement scoring with neutral mass; "
+                f"backend {self.backend.name!r} scores statements as two-way true/false without neutral mass"
+            )
         started = time.perf_counter()
         with self._lock:
             inference_start = time.perf_counter()
             rows = self.backend.score_statements(validated)
+            self._refresh_bundled_calibration_if_needed()
             inference_ms = (time.perf_counter() - inference_start) * 1000
             if len(rows) != len(validated):
                 raise BackendError("Backend returned the wrong number of statement rows")
@@ -868,6 +1076,8 @@ class DecisionModel:
         truncation: TruncationMode | None = None,
     ) -> ScoreResult:
         """Rate the state on ordered levels; the score is the expected level index."""
+        mode = self._effective_truncation(truncation)
+        self._precheck_strict_state(state, mode)
         request = ScoreRequest(
             state=state,
             question=question,
@@ -875,12 +1085,19 @@ class DecisionModel:
             abstain_threshold=abstain_threshold,
             margin_threshold=margin_threshold,
             include_raw_scores=include_raw_scores,
-            truncation=truncation,
+            truncation=mode,
         )
         return self.score_batch([request])[0]
 
     def score_batch(self, requests: list[ScoreRequest]) -> list[ScoreResult]:
         """Score rubric requests as candidate decisions over their level descriptions."""
+        for raw_req in requests:
+            if isinstance(raw_req, dict) and "state" in raw_req:
+                raw_mode = raw_req.get("truncation")
+                if raw_mode in (None, *TRUNCATION_MODES):
+                    self._precheck_strict_state(
+                        raw_req["state"], self._effective_truncation(raw_mode)
+                    )
         validated = [ScoreRequest.model_validate(request) for request in requests]
         if not validated:
             return []
@@ -888,6 +1105,10 @@ class DecisionModel:
             raise ValueError("at most 1024 requests per batch")
         decision_requests: list[DecisionRequest] = []
         for request in validated:
+            if len(request.levels) > self.max_choices:
+                raise ValueError(
+                    f"backend {self.backend.name!r} accepts at most {self.max_choices} choices in one pass; use choose_wide"
+                )
             mode = self._effective_truncation(request.truncation)
             if mode == "error":
                 validate_state(request.state, truncation="error")
@@ -906,6 +1127,7 @@ class DecisionModel:
         with self._lock:
             inference_start = time.perf_counter()
             rows = self.backend.score_batch(decision_requests)
+            self._refresh_bundled_calibration_if_needed()
             inference_ms = (time.perf_counter() - inference_start) * 1000
             if len(rows) != len(validated):
                 raise BackendError("Backend returned the wrong number of score rows")
@@ -1001,6 +1223,8 @@ class DecisionModel:
         """Evaluate each label as its own statement, never a shared softmax."""
         if not labels or len(labels) > MAX_QUESTIONS_PER_STATE or len(set(labels)) != len(labels):
             raise ValueError(f"provide 1–{MAX_QUESTIONS_PER_STATE} unique labels")
+        mode = self._effective_truncation(truncation)
+        self._precheck_strict_state(state, mode)
         requests = [
             StatementRequest(
                 state=state,
@@ -1008,13 +1232,20 @@ class DecisionModel:
                 abstain_threshold=abstain_threshold,
                 margin_threshold=margin_threshold,
                 unsupported_threshold=unsupported_threshold,
-                truncation=truncation,
+                truncation=mode,
             )
             for label in labels
         ]
         return dict(zip(labels, self.statement_batch(requests)))
 
-    def locate(self, *, state: StateValue, target: str, image: str) -> BoxResult:
+    def locate(
+        self,
+        *,
+        state: StateValue,
+        target: str,
+        image: str,
+        truncation: TruncationMode | None = None,
+    ) -> BoxResult:
         """Find ``target`` in ``image`` (a data URI) and return its bounding box.
 
         Experimental and vision backends only. ``state`` is read alongside the
@@ -1026,11 +1257,26 @@ class DecisionModel:
                 f"backend {self.backend.name!r} cannot locate objects in images; "
                 "use a vision backend such as 'lightning_vision'"
             )
+        mode = self._effective_truncation(truncation)
+        validate_state(state, truncation=mode)
         if not target.strip():
             raise ValueError("target must not be blank")
         (uri,) = validate_images([image])
+        locate_fn = self.backend.locate
+        accepts_truncation = False
+        try:
+            params = inspect.signature(locate_fn).parameters
+            accepts_truncation = "truncation" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_truncation = False
+        rendered_state = render_state(state)
         started = time.perf_counter()
-        box, (width, height), tokens = self.backend.locate(render_state(state), target, uri)
+        if accepts_truncation:
+            box, (width, height), tokens = locate_fn(rendered_state, target, uri, truncation=mode)
+        else:
+            box, (width, height), tokens = locate_fn(rendered_state, target, uri)
         return BoxResult(
             box=box,
             pixels=None
@@ -1071,6 +1317,7 @@ class DecisionModel:
         in request order, each with its own thresholds applied.
         """
         mode = self._effective_truncation(truncation)
+        self._precheck_strict_state(state, mode)
         payload: dict[str, Any] = {
             "state": state,
             "questions": questions,
@@ -1127,6 +1374,11 @@ class DecisionModel:
         total_count = len(decision_batch) + len(statement_batch)
         if total_count > 1024:
             raise ValueError("at most 1024 requests per batch")
+        for req in decision_batch:
+            if len(req.choices) > self.max_choices:
+                raise ValueError(
+                    f"backend {self.backend.name!r} accepts at most {self.max_choices} choices in one pass; use choose_wide"
+                )
         self._check_images([*decision_batch, *statement_batch])
 
         answers: dict[str, Answer] = {}
@@ -1142,6 +1394,7 @@ class DecisionModel:
             with self._lock:
                 inference_start = time.perf_counter()
                 rows = self.backend.score_batch(combined)
+                self._refresh_bundled_calibration_if_needed()
                 inference_ms = (time.perf_counter() - inference_start) * 1000
                 if len(rows) != len(combined):
                     raise BackendError("Backend returned the wrong number of score rows")
@@ -1254,11 +1507,21 @@ class DecisionModel:
                     answers[key] = self._boolean_result(dec)
             return {key: answers[key] for key in request.questions}
 
+        if (
+            statement_batch
+            and not self.supports_unsupported
+            and any(r.unsupported_threshold is not None for r in statement_batch)
+        ):
+            raise ValueError(
+                f"unsupported_threshold requires 3-way NLI statement scoring with neutral mass; "
+                f"backend {self.backend.name!r} scores statements as two-way true/false without neutral mass"
+            )
         started = time.perf_counter()
         with self._lock:
             inference_start = time.perf_counter()
             if hasattr(self.backend, "score_mixed"):
                 d_rows, s_rows = self.backend.score_mixed(decision_batch, statement_batch)
+                self._refresh_bundled_calibration_if_needed()
                 d_trunc = self._truncated_flags("_last_truncated", len(decision_batch))
                 s_trunc = self._truncated_flags("_last_statement_truncated", len(statement_batch))
                 d_passes = self._int_flags("_last_passes", len(decision_batch), default=1)
@@ -1320,6 +1583,7 @@ class DecisionModel:
                     )
                 else:
                     s_rows, s_trunc, s_passes, s_reread_tok, s_img_reread = [], [], [], [], []
+                self._refresh_bundled_calibration_if_needed()
             inference_ms = (time.perf_counter() - inference_start) * 1000
             if len(d_rows) != len(decision_batch):
                 raise BackendError("Backend returned the wrong number of score rows")

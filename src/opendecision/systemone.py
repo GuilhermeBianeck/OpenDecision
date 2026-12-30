@@ -62,6 +62,8 @@ def render(value: Any, depth: int = 0) -> str:
     field names, so a rubric written as {what, not_for, examples} keeps its
     structure instead of being flattened into one sentence.
     """
+    if depth > 64 or (isinstance(value, (dict, list)) and depth >= 64):
+        raise ValueError("JSON nesting exceeds 64 levels")
     indent = "  " * depth
     if isinstance(value, str):
         return value
@@ -359,7 +361,12 @@ def _question_texts(question: Any) -> list[str]:
     return [question.statement]
 
 
-def _usage(engine: DecisionModel, state: StateValue, questions: dict[str, Any]) -> Usage:
+def _usage(
+    engine: DecisionModel,
+    state: StateValue,
+    questions: dict[str, Any],
+    boxes: dict[str, BoxSpec] | None = None,
+) -> Usage:
     """Count the state once plus every question's own text.
 
     Backends with a tokenizer count exactly; ones without (the dependency-free
@@ -371,6 +378,9 @@ def _usage(engine: DecisionModel, state: StateValue, questions: dict[str, Any]) 
     texts = [render_state(state)]
     for question in questions.values():
         texts.extend(_question_texts(question))
+    if boxes:
+        for spec in boxes.values():
+            texts.append(_text(spec.instructions, "instructions"))
     return Usage(input_tokens=sum(count(text) for text in texts))
 
 
@@ -401,7 +411,7 @@ def answer(engine: DecisionModel, request: SystemOneRequest) -> SystemOneRespons
         )
         generated += located.output_tokens
         results[key] = BoxAnswer(box=located.box, pixels=located.pixels)
-    base_usage = _usage(engine, request.state, questions)
+    base_usage = _usage(engine, request.state, questions, boxes)
     extra_input_tokens = 0
     for key in questions:
         ans_obj = results[key]

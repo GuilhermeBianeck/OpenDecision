@@ -39,7 +39,9 @@ the headline objective metrics and also reported per family and per variant.
 Ordinal errors are in level steps and are only comparable across rubrics with
 the same number of levels. Models without a statement or score path (remote
 baselines) answer boolean and score cases as two-way and level-wise choices.
-Calibration fits only `choice`-kind rows.
+`opendecision calibrate` fits decoupled per-`K` `choice` temperatures,
+`statement_temperature` on `boolean`/`verification` rows, and a pooled
+`score_temperature` on `score`/`ordinal` rows.
 
 `benchmarks/datasets/manifest.json` records counts, split policy, file hashes,
 and limitations. The corpus is correlated synthetic text; it is not independent

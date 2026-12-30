@@ -1,9 +1,9 @@
 # Ecosystem requirements: OpenDecision `v0.3.0`
 
-Status: `v0.3.0` shipped 30 Dec 2026 (`M6`–`M9` closed), after `0.2.0` (`M1`–`M5`
-closed, 24 Oct 2026). Executed under [Master Epic #76][epic76] in four sequential
-waves (`M6` → `M9`) with a deferred `M10` backlog (`v0.4+`). Each item records its
-ID, audit fixes, and acceptance bar.
+Status: `v0.3.0` shipped 30 Dec 2026 (`M6`–`M9` closed) and `M10` (`#56`, `#57`,
+`#62`, `#63`) closed on `main`, after `0.2.0` (`M1`–`M5` closed, 24 Oct 2026).
+Executed under [Master Epic #76][epic76] (`M6` → `M10`; Tier-2 `>16 GB` models
+deferred to `v0.4+`). Each item records its ID, audit fixes, and acceptance bar.
 
 [epic76]: https://github.com/GuilhermeBianeck/OpenDecision/issues/76
 
@@ -91,7 +91,7 @@ ID, audit fixes, and acceptance bar.
 - **#53 (`MODEL-7`) License CI gate & routing refresh.** Enforce `Apache-2.0` /
   `MIT` + SHA pins in `tests/test_catalog_licenses.py`, then refresh
   `opendecision.routing` after `#50`–`#52` measurements land. *Accept:* CI
-  rejects non-OSI/unpinned entries; Tier-2 `>16 GB` models stay in `M10`.
+  rejects non-OSI/unpinned entries; Tier-2 `>16 GB` models stay in `v0.4+`.
 
 ### M8 — Calibration, abstention, safety & context
 
@@ -122,7 +122,7 @@ ID, audit fixes, and acceptance bar.
   `head_tail`, `prefix`, and `error` (`422`), raising `MAX_STATE_CHARACTERS`
   (`schemas.py:15`, `262_144`) to `2 MiB` when `truncation != "error"`. Keep
   BM25 optional within a `<= 3,072`-token budget (avoids `6–13 s` `8k–16k`
-  prefill); fix `long_context_curve.py` `max_length=max(lengths)`. *Accept:*
+  prefill); fix `long_context_curve.py` `min(max(lengths), context_limit)`. *Accept:*
   `error` returns `422`; `head_tail` lifts tail acc within `<= 4.50 GB`.
 
 ### M9 — Evaluation & release

@@ -282,6 +282,42 @@ def test_load_uses_only_pinned_offline_safetensors_and_configured_labels(
     assert len(model_calls) == 1
 
 
+def test_transformers_load_resolves_auto_to_cuda_before_vram_memory_check(monkeypatch):
+    from opendecision import memory
+    from opendecision.backends.bge_reranker import BGERerankerBackend
+
+    monkeypatch.delenv("OPENDECISION_SKIP_MEMORY_CHECK", raising=False)
+    monkeypatch.setattr(memory, "host_memory_info", lambda: (64_000_000_000, 64_000_000_000))
+    model_calls: list[str] = []
+    fake_torch = SimpleNamespace(
+        cuda=SimpleNamespace(
+            is_available=lambda: True,
+            device_count=lambda: 1,
+            mem_get_info=lambda idx=0: (1_000_000_000, 8_000_000_000),
+        ),
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)),
+        bfloat16="bfloat16",
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(
+            AutoTokenizer=SimpleNamespace(
+                from_pretrained=lambda loc, **kw: model_calls.append(loc)
+            ),
+            AutoModelForSequenceClassification=SimpleNamespace(
+                from_pretrained=lambda loc, **kw: model_calls.append(loc)
+            ),
+        ),
+    )
+    backend = BGERerankerBackend(device="auto")
+    with pytest.raises(BackendError, match="Not enough free memory to load multilingual"):
+        backend.load()
+    assert model_calls == []
+    assert backend.device == "auto"
+
+
 @pytest.mark.parametrize("kwargs", [{"max_length": 513}, {"batch_size": 0}, {"template": "bad"}])
 def test_invalid_backend_configuration(kwargs):
     with pytest.raises(BackendError):

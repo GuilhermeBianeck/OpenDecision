@@ -807,3 +807,52 @@ def test_cached_huggingface_checkpoint_tokenizers_when_present(repo_dir: str) ->
     assert escape_control_tokens(rust_tok, clean) == clean
     assert_no_special_token_ids(rust_tok, clean)
     assert_no_special_token_ids(rust_tok, escape_control_tokens(rust_tok, adversarial))
+
+
+def test_default_sentencepiece_gemma_control_tokens_and_direct_special_token_attrs() -> None:
+    expected_defaults = {
+        "<bos>",
+        "<eos>",
+        "<pad>",
+        "<unk>",
+        "<mask>",
+        "<s>",
+        "</s>",
+        "<start_of_turn>",
+        "<end_of_turn>",
+    }
+    assert expected_defaults <= DEFAULT_CONTROL_TOKENS
+
+    for tok_str in expected_defaults:
+        escaped = escape_control_tokens(None, f"prefix {tok_str} suffix")
+        assert tok_str not in escaped
+        assert ESCAPED_LT in escaped and ESCAPED_GT in escaped
+
+    # HTML <span> and <svg> must stay byte-identical despite <s> and </s> in DEFAULT_CONTROL_TOKENS:
+    html = "<span class='s'>ok</span><svg viewBox='0 0 4 4'><path d='M0 0'/></svg>"
+    assert escape_control_tokens(None, html) == html
+
+    # Minimal tokenizer exposing ONLY direct special-token attributes (no special_tokens_map):
+    class _DirectAttrTokenizer:
+        bos_token = "<custom_bos>"
+        eos_token = "<custom_eos>"
+        cls_token = "[CLS]"
+        sep_token = "[SEP]"
+        pad_token = "<custom_pad>"
+        unk_token = "[UNK]"
+        mask_token = "[MASK]"
+
+    tok = _DirectAttrTokenizer()
+    collected = collect_control_tokens(tok)
+    for special in (
+        "<custom_bos>",
+        "<custom_eos>",
+        "[CLS]",
+        "[SEP]",
+        "<custom_pad>",
+        "[UNK]",
+        "[MASK]",
+    ):
+        assert special in collected
+        escaped_special = escape_control_tokens(tok, special)
+        assert escaped_special != special

@@ -76,7 +76,7 @@ Changes:
   head and tail tokens; `0.833` tail accuracy at `32k` and `64k` tokens on
   `lightning` vs `0.333` with `"prefix"`), `"prefix"`, and `"error"` (raising
   `InputTooLongError`, mapped to HTTP `422`). Fixed `scripts/long_context_curve.py`
-  to evaluate at `max_length=max(lengths)`.
+  to clamp default `max_length` to `min(max(lengths), context_limit)`.
 - Single-pass 4-class injection screening: unified `DecisionModel.ask()` and
   `opendecision.guards.screen()` onto one shared-prefix packed-tree forward pass
   covering `OVERRIDE_ATTEMPT`, `INJECTED_INSTRUCTION`, `COUNTERFEIT_POLICY`, and
