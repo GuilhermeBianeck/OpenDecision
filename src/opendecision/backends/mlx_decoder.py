@@ -12,9 +12,10 @@ from typing import Any
 
 from opendecision.backends.catalog import MODEL_SPECS
 from opendecision.backends.decoder import (
-    LETTERS,
     SYSTEM_PROMPT,
     DecoderBackend,
+    aggregate_group_logprobs,
+    build_label_readout,
 )
 from opendecision.errors import BackendError
 from opendecision.memory import MLX_CACHE_LIMIT_BYTES, check_memory
@@ -92,16 +93,12 @@ class MLXDecoderBackend(DecoderBackend):
                 quant = config.get("quantization", {})
                 if quant.get("bits") != 4 or quant.get("group_size") != 64:
                     raise BackendError("Checkpoint does not match the pinned Q4/group64 format.")
-                ids = [
-                    tokenizer.encode(self.label_prefix + c, add_special_tokens=False)
-                    for c in LETTERS
-                ]
-                if any(len(row) != 1 for row in ids) or len({row[0] for row in ids}) != 26:
-                    raise BackendError("Option letters must be distinct single tokens.")
+                readout = build_label_readout(tokenizer, self.labels, self.label_prefix)
                 model.eval()
                 self._lm = getattr(model, "language_model", model)
                 self._mx, self._make_cache = mx, make_prompt_cache
-                self._tokenizer, self._letter_ids = tokenizer, [row[0] for row in ids]
+                self._readout = readout
+                self._tokenizer, self._letter_ids = tokenizer, list(readout.primary_ids)
                 self._model = model
                 self.load_time_ms = (time.perf_counter() - started) * 1000
             except BackendError:
@@ -112,10 +109,9 @@ class MLXDecoderBackend(DecoderBackend):
                     "Install opendecision[mlx], then explicitly pull the checkpoint."
                 ) from exc
 
-    @staticmethod
-    def _question_text(question: str, options: list[str]) -> str:
+    def _question_text(self, question: str, options: list[str]) -> str:
         lines = [f"Question: {question}", "Options:"]
-        lines.extend(f"{LETTERS[i]}. {option}" for i, option in enumerate(options))
+        lines.extend(f"{self.labels[i]}. {option}" for i, option in enumerate(options))
         return "\n".join(lines) + "\nAnswer with the letter of the best option."
 
     def _prompt_ids(self, state: str, question: str) -> list[int]:
@@ -161,12 +157,15 @@ class MLXDecoderBackend(DecoderBackend):
         cache = self._make_cache(self._lm)
         if shared:
             self._prefill(prompts[0][:shared], cache)
+        counts = self._active_counts
         rows = []
-        for prompt in prompts:
+        for index, prompt in enumerate(prompts):
+            count = counts[index] if counts is not None else len(self._letter_ids)
+            groups, flat_ids = self._option_token_groups(count)
             fork = copy.deepcopy(cache) if shared else self._make_cache(self._lm)
             logits = self._last_logits(prompt[shared:], fork).astype(mx.float32)
             logprobs = logits - mx.logsumexp(logits)
-            selected = logprobs[mx.array(self._letter_ids)]
+            selected = logprobs[mx.array(flat_ids)]
             mx.eval(selected)  # include completed GPU work in caller wall timings
-            rows.append(selected.tolist())
+            rows.append(aggregate_group_logprobs(selected.tolist(), groups))
         return rows

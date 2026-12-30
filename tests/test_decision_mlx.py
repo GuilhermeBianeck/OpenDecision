@@ -8,7 +8,13 @@ from types import SimpleNamespace
 import pytest
 
 from opendecision import DecisionModel
-from opendecision.backends.decision_mlx import NO_UNKNOWN, DecisionMLXBackend
+from opendecision.backends.decision_mlx import (
+    NO_UNKNOWN,
+    PREFILL,
+    STATEMENT_OPTIONS_V2,
+    DecisionMLXBackend,
+)
+from opendecision.errors import BackendError
 from opendecision.registry import create_backend
 from opendecision.schemas import ChoiceOption, DecisionRequest, StatementRequest
 
@@ -45,12 +51,12 @@ def test_options_follow_the_training_layout(backend):
     )
 
 
-def test_the_prompt_closes_thinking_and_prefills_the_answer(backend):
+def test_the_prompt_closes_thinking_with_empty_prefill(backend):
     ids = backend._prompt_ids("the record", "question: q\noptions:\nA) a: a")
     text = "".join(map(chr, ids))
     assert text.startswith("<|im_start|>system\nYou are a decision engine.")
     assert "<|im_start|>user\nrecord: the record\nquestion: q\noptions:\nA) a: a<|im_end|>" in text
-    assert text.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\nAnswer:")
+    assert text.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
 
 
 def test_long_states_are_kept_by_default():
@@ -58,8 +64,36 @@ def test_long_states_are_kept_by_default():
     assert create_backend("lightning", max_length=2048).max_length == 2048
 
 
-def test_labels_are_read_with_a_leading_space():
-    assert DecisionMLXBackend.label_prefix == " "
+def test_labels_use_empty_prefix_and_empty_prefill():
+    assert PREFILL == ""
+    assert DecisionMLXBackend.label_prefix == ""
+    assert create_backend("lightning").max_options == 255
+
+
+def test_cygnet_trimmed_v2_prompt_contract():
+    v2 = create_backend("lightning", prompt_format="cygnet-trimmed-v2")
+    assert isinstance(v2, DecisionMLXBackend)
+    v2._tokenizer = Characters()
+    request = DecisionRequest(
+        state="s",
+        question="Which team?",
+        choices=["sales", ChoiceOption(label="billing", description="charges and refunds")],
+    )
+    options = v2._candidates(request)
+    assert options == ["sales", "billing: charges and refunds"]
+    q_text = v2._question_text("Which team?", options)
+    assert q_text == (
+        "Which team?\n\nA. sales\nB. billing: charges and refunds\n\n"
+        "Answer with exactly one letter:"
+    )
+    prompt = "".join(map(chr, v2._prompt_ids("the record", q_text)))
+    assert prompt.startswith("<|im_start|>system\nYou are a calibration engine:")
+    assert f"<|im_start|>user\nthe record\n\n{q_text}<|im_end|>\n" in prompt
+    assert prompt.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+    assert v2.metadata["prompt_format"] == "cygnet-trimmed-v2"
+    assert v2.metadata["statement_options"] == list(STATEMENT_OPTIONS_V2)
+    with pytest.raises(BackendError, match="prompt_format"):
+        create_backend("lightning", prompt_format="unknown-v3")
 
 
 def test_statements_are_true_or_false_questions(backend, monkeypatch):

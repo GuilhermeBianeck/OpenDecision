@@ -14,6 +14,7 @@ Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 
 MAX_STATE_CHARACTERS = 262_144
 MAX_QUESTIONS_PER_STATE = 128
+MAX_WIDE_CHOICES = 2048
 
 StateValue = str | dict[str, Any] | list[str]
 """Context to decide about: plain text, a record with named fields, or a list of texts."""
@@ -180,6 +181,31 @@ class DecisionRequest(PublicModel):
             choice.render() if isinstance(choice, ChoiceOption) else choice
             for choice in self.choices
         ]
+
+
+class WideDecisionRequest(PublicModel):
+    """A wide finite choice problem (up to ``MAX_WIDE_CHOICES`` candidates) for elimination."""
+
+    state: StateValue
+    question: str = Field(min_length=1, max_length=8192)
+    choices: list[str | ChoiceOption] = Field(min_length=2, max_length=MAX_WIDE_CHOICES)
+    abstain_threshold: Probability | None = None
+    margin_threshold: Probability | None = None
+    include_raw_scores: bool = False
+
+    _validate_state = field_validator("state")(classmethod(lambda cls, v: validate_state(v)))
+
+    @field_validator("question")
+    @classmethod
+    def nonblank_question(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("question must not be blank")
+        return value
+
+    @field_validator("choices")
+    @classmethod
+    def valid_choices(cls, value: list[str | ChoiceOption]) -> list[str | ChoiceOption]:
+        return _validate_choices(value)
 
 
 class StatementRequest(PublicModel):

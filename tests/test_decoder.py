@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from opendecision.backends.catalog import backend_options
-from opendecision.backends.decoder import LETTERS, DecoderBackend
+from opendecision.backends.decoder import LETTERS, WIDE_LABELS, DecoderBackend
 from opendecision.errors import BackendError
 from opendecision.registry import create_backend
 from opendecision.schemas import DecisionRequest, StatementRequest
@@ -15,7 +15,7 @@ class FakeTokenizer:
     """Whitespace tokenizer; each distinct word is one id, letters are stable ids."""
 
     def __init__(self):
-        self.vocabulary: dict[str, int] = {letter: index for index, letter in enumerate(LETTERS)}
+        self.vocabulary: dict[str, int] = {label: index for index, label in enumerate(WIDE_LABELS)}
 
     def encode(self, text, add_special_tokens=False):
         ids = []
@@ -44,7 +44,7 @@ def fake_backend(**kwargs):
     backend = DecoderBackend(**backend_options("decoder"), device="cpu", **kwargs)
     backend._tokenizer = FakeTokenizer()
     backend._model = object()
-    backend._letter_ids = [backend._tokenizer.vocabulary[letter] for letter in LETTERS]
+    backend._letter_ids = [backend._tokenizer.vocabulary[label] for label in backend.labels]
     backend.prefixes = []
     backend.suffixes = []
 
@@ -59,10 +59,10 @@ def fake_backend(**kwargs):
         cache.crop(prefix_length)
         # The option whose text contains "best" wins; the position is irrelevant.
         text = backend.suffixes[-1]
-        scores = [-5.0] * len(LETTERS)
+        scores = [-5.0] * len(backend.labels)
         for line in text.split(" \n "):
-            for index, letter in enumerate(LETTERS):
-                if line.startswith(f"{letter}.") and "best" in line:
+            for index, label in enumerate(backend.labels):
+                if line.startswith(f"{label}. ") and "best" in line:
                     scores[index] = -0.1
         return scores
 
@@ -121,12 +121,23 @@ def test_statements_map_to_supported_not_addressed_contradicted():
 
 def test_option_limit_and_configuration_errors():
     backend = fake_backend()
-    with pytest.raises(BackendError, match="at most 26 options"):
+    choices_255 = [f"o{i}" for i in range(254)] + ["best_255"]
+    [row_255] = backend.score_batch([DecisionRequest(state="s", question="q", choices=choices_255)])
+    assert len(row_255) == 255 and row_255.index(max(row_255)) == 254
+    assert "ell. best_255" in backend.suffixes[-1]
+
+    with pytest.raises(BackendError, match="at most 255 options"):
         backend.score_batch(
+            [DecisionRequest(state="s", question="q", choices=[f"o{i}" for i in range(256)])]
+        )
+    capped_26 = fake_backend(labels=LETTERS)
+    with pytest.raises(BackendError, match="at most 26 options"):
+        capped_26.score_batch(
             [DecisionRequest(state="s", question="q", choices=[f"o{i}" for i in range(27)])]
         )
     for kwargs in (
         {"permutations": 0},
+        {"permutations": 256},
         {"max_length": 32},
         {"template": "bad"},
         {"model_path": "x"},

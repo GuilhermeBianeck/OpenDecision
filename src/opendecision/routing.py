@@ -115,8 +115,8 @@ TASKS: dict[str, TaskProfile] = {
         "forward pass each.",
         evidence="Twelve-option routing on unperturbed states: lightning 1.000, decoder 0.917, "
         "qwen35 0.917, qwen35_4b 0.833, multilingual 0.750, base 0.583, lfm25 0.417, tiny "
-        "0.333, over 12 rows, so the top three differ by one answer. The decoders cap at 26 "
-        "options; use DecisionModel.choose_wide beyond that.",
+        "0.333, over 12 rows, so the top three differ by one answer. The 255-label decoders "
+        "score up to 255 options in one pass; use DecisionModel.choose_wide beyond that.",
         runners_up=("decoder", "qwen35"),
         portable="decoder",
     ),

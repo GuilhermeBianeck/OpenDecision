@@ -269,3 +269,49 @@ def test_usage_uses_the_backend_tokenizer_when_there_is_one():
         ).json()
     # One state, one instruction, two options.
     assert body["usage"] == {"input_tokens": 4, "output_tokens": 0}
+
+
+def test_systemone_serves_255_options_in_single_pass_on_decoder_backend(monkeypatch):
+    from opendecision.backends.decoder import WIDE_LABELS
+    from opendecision.registry import create_backend
+
+    backend = create_backend("lightning")
+    monkeypatch.setattr(backend, "load", lambda: None)
+    monkeypatch.setattr(backend, "count_tokens", lambda text: len(text.split()))
+    backend._tokenizer = object()
+    calls = []
+
+    def single_pass_group(state_text, suffixes):
+        calls.append((state_text, suffixes))
+        rows = []
+        for _ in suffixes:
+            scores = [-4.0] * 255
+            scores[254] = -0.05  # 255th label ("ell") wins
+            rows.append(scores)
+        return rows
+
+    monkeypatch.setattr(backend, "_run_group", single_pass_group)
+    engine = DecisionModel(backend=backend, calibration=False)
+    criteria = {f"opt_{i:03d}": f"candidate description {i}" for i in range(255)}
+    with TestClient(create_app("demo", decision_model=engine)) as http:
+        response = http.post(
+            "/v1/systemone",
+            json={
+                "state": "invoice #778 has duplicate billing",
+                "model": "lightning",
+                "questions": {
+                    "route": {
+                        "type": "choice",
+                        "instructions": "Select the best route",
+                        "criteria": criteria,
+                    }
+                },
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert len(calls) == 1 and len(calls[0][1]) == 1
+    assert f"{WIDE_LABELS[254]}) opt_254: candidate description 254" in calls[0][1][0]
+    answer = response.json()["answers"]["route"]
+    assert answer["choice"] == "opt_254"
+    assert len(answer["probabilities"]) == 255
+    assert sum(answer["probabilities"].values()) == pytest.approx(1.0)

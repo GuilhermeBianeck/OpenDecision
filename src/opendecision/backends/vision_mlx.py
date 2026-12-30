@@ -19,8 +19,8 @@ import time
 from typing import Any
 
 from opendecision.backends.catalog import MODEL_SPECS
-from opendecision.backends.decision_mlx import NO_UNKNOWN, STATEMENT_OPTIONS, DecisionMLXBackend
-from opendecision.backends.decoder import LETTERS
+from opendecision.backends.decision_mlx import NO_UNKNOWN, DecisionMLXBackend
+from opendecision.backends.decoder import aggregate_group_logprobs, build_label_readout
 from opendecision.backends.escaping import escape_control_tokens
 from opendecision.errors import BackendError
 from opendecision.images import decode_data_uri
@@ -92,14 +92,10 @@ class VisionDecisionBackend(DecisionMLXBackend):
                 if quant and (quant.get("bits") != 4 or quant.get("group_size") != 64):
                     raise BackendError("Checkpoint does not match the pinned Q4/group64 format.")
                 tokenizer = processor.tokenizer
-                ids = [
-                    tokenizer.encode(self.label_prefix + c, add_special_tokens=False)
-                    for c in LETTERS
-                ]
-                if any(len(row) != 1 for row in ids) or len({row[0] for row in ids}) != 26:
-                    raise BackendError("Option letters must be distinct single tokens.")
+                readout = build_label_readout(tokenizer, self.labels, self.label_prefix)
                 self._mx, self._prepare, self._processor = mx, prepare_inputs, processor
-                self._tokenizer, self._letter_ids = tokenizer, [row[0] for row in ids]
+                self._readout = readout
+                self._tokenizer, self._letter_ids = tokenizer, list(readout.primary_ids)
                 self._model = model
                 self.load_time_ms = (time.perf_counter() - started) * 1000
             except BackendError:
@@ -116,7 +112,7 @@ class VisionDecisionBackend(DecisionMLXBackend):
 
     def _score(self, state: str, question: str, images: list[str], count: int) -> list[float]:
         mx = self._mx
-        text = self._prompt_text(self._escape(state), self._escape(question), len(images))
+        text = self._render_prompt(self._escape(state), self._escape(question), len(images))
         if len(self._encode(text)) > self.max_length:
             raise BackendError(
                 f"Prompt exceeds max_length {self.max_length} before image tokens; "
@@ -144,13 +140,22 @@ class VisionDecisionBackend(DecisionMLXBackend):
         )
         logits = getattr(output, "logits", output)[0, -1].astype(mx.float32)
         logprobs = logits - mx.logsumexp(logits)
-        selected = logprobs[mx.array(self._letter_ids[:count])]
+        groups, flat_ids = self._option_token_groups(count)
+        selected = logprobs[mx.array(flat_ids)]
         mx.eval(selected)
-        return selected.tolist()
+        return aggregate_group_logprobs(selected.tolist(), groups)
 
     def score_batch(self, requests: list[Any]) -> list[list[float]]:
+        if not requests:
+            return []
         with self._lock:
             self.load()
+            for r in requests:
+                if len(r.choices) > self.max_options:
+                    raise BackendError(
+                        f"{self.name} scores at most {self.max_options} options per question; "
+                        f"got {len(r.choices)}."
+                    )
             return self._guard(
                 lambda: [
                     self._score(
@@ -167,15 +172,18 @@ class VisionDecisionBackend(DecisionMLXBackend):
             )
 
     def score_statements(self, requests: list[Any]) -> list[list[float]]:
+        if not requests:
+            return []
         with self._lock:
             self.load()
+            statement_options = list(self._statement_options)
             rows = self._guard(
                 lambda: [
                     self._score(
                         self._escape(r.state_text),
-                        self._question_text(self._escape(r.statement), list(STATEMENT_OPTIONS)),
+                        self._question_text(self._escape(r.statement), statement_options),
                         r.images,
-                        len(STATEMENT_OPTIONS),
+                        len(statement_options),
                     )
                     for r in requests
                 ]

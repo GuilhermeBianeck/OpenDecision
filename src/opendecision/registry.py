@@ -152,8 +152,12 @@ def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> D
 
         return DecisionMLXBackend(**backend_options(resolved), device=device, **kwargs)
     if resolved in {"qwen35", "lfm25", "qwen35_4b", "lfm25_26b"}:
+        from opendecision.backends.decoder import LETTERS
         from opendecision.backends.mlx_decoder import MLXDecoderBackend
 
+        if resolved in {"lfm25", "lfm25_26b"}:
+            # LFM2.5's 64k vocabulary splits 3 Greek labels in WIDE_LABELS ('ζ', 'ξ', 'ψ').
+            kwargs = {"labels": tuple(LETTERS), **kwargs}
         return MLXDecoderBackend(**backend_options(resolved), device=device, **kwargs)
     from opendecision.backends.bge_reranker import BGERerankerBackend
     from opendecision.backends.deberta import DebertaBackend

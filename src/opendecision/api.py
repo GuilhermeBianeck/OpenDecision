@@ -31,6 +31,7 @@ from .schemas import (
     ScoreResult,
     StatementRequest,
     StateValue,
+    WideDecisionRequest,
     render_state,
 )
 from .systemone import SystemOneRequest, SystemOneResponse
@@ -227,6 +228,8 @@ class DecisionModel:
             "batch_size": batch_count,
             "batch_inference_ms": inference_ms,
             "latency_scope": "batch_wall_including_lock",
+            "elimination_rounds": 1,
+            "distribution_scope": "all",
             "calibration": self.calibration.model_dump() if self.calibration else None,
             **(extra_metadata or {}),
         }
@@ -267,20 +270,33 @@ class DecisionModel:
         """Choose among more candidates than one round can hold, by elimination.
 
         Candidates are scored in groups of ``shortlist``; the strongest of each
-        group meet again, until one round holds them all. Use it when a backend
-        caps its options, as the decoder does at 26, or when a cross-encoder would
-        otherwise pay a forward pass for every candidate in one request.
+        group meet again, until one round holds them all. Use it when a candidate
+        set exceeds a backend's single-pass cap (255 on 255-label decoders, up to
+        2,048 candidates here), or when a cross-encoder would otherwise pay a
+        forward pass for every candidate in one request.
 
-        The returned distribution covers **the finalists only**, not every
-        candidate supplied: a candidate eliminated in an earlier round has no
-        comparable probability in the final round. ``metadata`` records how many
-        candidates were considered, how many rounds ran, and which reached the
-        end. When every candidate fits one round this is exactly ``choose``.
+        When elimination runs, the returned distribution covers **the finalists
+        only**, not every candidate supplied: a candidate eliminated in an earlier
+        round has no comparable probability in the final round. ``metadata``
+        records how many candidates were considered, how many rounds ran, and
+        which reached the end. When every candidate fits one round this is
+        exactly ``choose``.
         """
-        request = DecisionRequest(state=state, question=question, choices=choices)
+        request = WideDecisionRequest(
+            state=state,
+            question=question,
+            choices=choices,
+            abstain_threshold=abstain_threshold,
+            margin_threshold=margin_threshold,
+            include_raw_scores=include_raw_scores,
+        )
         limit = shortlist if shortlist is not None else self.max_choices
         if limit < 2:
             raise ValueError("shortlist must allow at least two candidates")
+        if limit > self.max_choices:
+            raise ValueError(
+                f"shortlist ({limit}) cannot exceed backend max_choices ({self.max_choices})"
+            )
         pool = list(request.choices)
         rounds = 0
         while len(pool) > limit:
@@ -288,15 +304,32 @@ class DecisionModel:
             groups = [pool[i : i + limit] for i in range(0, len(pool), limit)]
             # Keep enough from each group that the next round is strictly smaller.
             keep = max(1, limit // len(groups)) if len(groups) > 1 else 1
+            multi_indexes = [idx for idx, group in enumerate(groups) if len(group) > 1]
+            batch_results = (
+                self.choose_batch(
+                    [
+                        DecisionRequest(state=state, question=question, choices=groups[idx])
+                        for idx in multi_indexes
+                    ]
+                )
+                if multi_indexes
+                else []
+            )
+            by_group_index = dict(zip(multi_indexes, batch_results))
             survivors: list[Any] = []
-            for group in groups:
+            for idx, group in enumerate(groups):
                 if len(group) == 1:
                     survivors.extend(group)
                     continue
-                ranked = self.rank(state=state, question=question, choices=group)
-                labels = [entry.choice for entry in ranked.ranking[:keep]]
+                scored = by_group_index[idx]
+                ordered_labels = [
+                    label
+                    for label, _ in sorted(
+                        scored.probabilities.items(), key=lambda item: (-item[1], item[0])
+                    )[:keep]
+                ]
                 by_label = {(c.label if isinstance(c, ChoiceOption) else c): c for c in group}
-                survivors.extend(by_label[label] for label in labels)
+                survivors.extend(by_label[label] for label in ordered_labels)
             if len(survivors) >= len(pool):  # no progress; stop rather than loop
                 pool = survivors[:limit]
                 break
@@ -317,7 +350,9 @@ class DecisionModel:
                     "candidates_considered": len(request.choices),
                     "elimination_rounds": rounds,
                     "finalists": len(pool),
-                    "distribution_scope": "finalists only, not every candidate supplied",
+                    "distribution_scope": (
+                        "all" if rounds == 0 else "finalists only, not every candidate supplied"
+                    ),
                 }
             }
         )

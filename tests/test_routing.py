@@ -111,6 +111,10 @@ def test_wide_choice_rejects_an_unusable_shortlist(shortlist):
 def test_backends_advertise_their_option_cap():
     from opendecision.registry import create_backend
 
-    assert create_backend("decoder").max_options == MAX_OPTIONS == 26
+    assert create_backend("decoder").max_options == MAX_OPTIONS == 255
+    assert create_backend("qwen35").max_options == 255
+    assert create_backend("lightning").max_options == 255
+    assert create_backend("lightning_vision").max_options == 255
+    assert create_backend("lfm25").max_options == 26
     # Cross-encoders have no special cap; the schema bound of 256 applies.
     assert DecisionModel(backend=FixedBackend()).max_choices == 256
