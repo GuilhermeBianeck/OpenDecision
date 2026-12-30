@@ -150,7 +150,16 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
 }
 
 
+OPTIONAL_BACKEND_KEYS = ("two_way", "prompt_format")
+
+
 def backend_options(name: str) -> dict[str, Any]:
     """Select model constructor fields, excluding display-only metadata."""
     spec = MODEL_SPECS[name]
-    return {key: spec[key] for key in ("name", "model_id", "revision", "family", "context_limit")}
+    options = {
+        key: spec[key] for key in ("name", "model_id", "revision", "family", "context_limit")
+    }
+    for key in OPTIONAL_BACKEND_KEYS:
+        if key in spec:
+            options[key] = spec[key]
+    return options

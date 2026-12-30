@@ -71,3 +71,36 @@ items) was stopped when the MLX buffer cache grew past what a 16 GB machine
 can spare alongside a desktop session; it is not reported as a result. The MLX
 backend now bounds that cache, and backends refuse to load when free memory is
 below their measured peak.
+
+## Two-way reading architecture
+
+Hybrid Qwen3.5 decoders interleave three causal `GatedDeltaNet` linear-attention
+layers with one full-attention layer. When internal two-way reading is enabled
+(`two_way=True`, capped at `TWO_WAY_MAX_TOKENS = 4,096`), full-attention layers
+run unmasked (`mask=None` in MLX Metal SDPA; `is_causal=False` with unallocated
+`attention_mask=None` in PyTorch SDPA/eager) while `GatedDeltaNet` layers retain
+their causal `ssm_mask` recurrence. Neither runtime materializes an `[S, S]`
+mask tensor, and only the final token's hidden state (`hidden_states[:, -1:, :]`
+or `logits_to_keep=1`) is projected to vocabulary logits.
+
+- **KV-cache invariant:** because state tokens attend forward to question and
+  option tokens in full-attention layers, prompts up to `4,096` tokens never
+  reuse a cached state KV prefix (`shared_state_encoding=False`, `cache=None`);
+  prompts above `4,096` tokens automatically fall back to one-way causal
+  execution with prefix caching intact.
+- **Startup bidirectionality probe:** at `load()`, an 8-token probe compares
+  two-way against one-way last-token logits and raises `BackendError` if they do
+  not diverge, catching any silent causal fallback.
+- **Measured Apple-silicon probe and 4,096-token Metal memory** (isolated
+  single-model runs, `MLX_CACHE_LIMIT_BYTES = 256 MiB`, graph flushed every
+  4 layers at `>= 1,024` tokens):
+  - `qwen35` (`mlx-community/Qwen3.5-2B-4bit`): startup probe `38.2 ms` cold
+    (`22.5 ms` warm, `max |Δlogit| = 3.84`), `2.17 GB` peak Metal memory at
+    `4,096` tokens.
+  - `lightning` (`netprojects/h2o-lightning-4b-mlx-q4`, `v1.1`): startup probe
+    `114.3 ms` cold (`48.2 ms` warm, `max |Δlogit| = 1.25`), `4.20 GB` peak
+    Metal memory at `4,096` tokens (within the `4.50 GB` budget).
+- **Checkpoint alignment:** the pinned `lightning` `v1.1` Q4 checkpoint above
+  was trained one-way and keeps `two_way=False` by default; H2O-Lightning 4B
+  `v2.0.6` was trained two-way and enables `two_way=True` through
+  `MODEL_SPECS["lightning"]["two_way"]` alongside its `v2.0.6` 231-item table.

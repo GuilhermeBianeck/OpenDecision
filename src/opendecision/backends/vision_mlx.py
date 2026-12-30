@@ -44,10 +44,12 @@ def _pil(uri: str) -> Any:
 class VisionDecisionBackend(DecisionMLXBackend):
     supports_images = True
 
-    def __init__(self, *, permutations: int = 1, **kwargs: Any):
+    def __init__(self, *, permutations: int = 1, two_way: bool = False, **kwargs: Any):
         if permutations != 1:
             raise BackendError("Order averaging is not available on the vision backend.")
-        super().__init__(**kwargs)
+        if two_way:
+            raise BackendError("Two-way attention is not available on the vision backend.")
+        super().__init__(two_way=False, **kwargs)
         self._processor: Any = None
         self._prepare: Any = None
 

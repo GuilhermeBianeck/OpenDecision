@@ -156,6 +156,7 @@ class DecisionMLXBackend(DecisionPrompt, MLXDecoderBackend):
         *,
         max_length: int | None = None,
         prompt_format: str = "record-question-options-v1",
+        two_way: bool = False,
         **kwargs: Any,
     ):
         if prompt_format not in PROMPT_FORMATS:
@@ -164,7 +165,9 @@ class DecisionMLXBackend(DecisionPrompt, MLXDecoderBackend):
             )
         self.prompt_format = prompt_format
         super().__init__(
-            max_length=DEFAULT_MAX_LENGTH if max_length is None else max_length, **kwargs
+            max_length=DEFAULT_MAX_LENGTH if max_length is None else max_length,
+            two_way=two_way,
+            **kwargs,
         )
 
     @property
