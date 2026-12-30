@@ -38,8 +38,14 @@ from opendecision.backends.transformers import (
     default_precision,
     select_device,
 )
-from opendecision.errors import BackendError
+from opendecision.backends.truncation import (
+    resolve_truncation_mode,
+    slice_state_text,
+    validate_truncation_mode,
+)
+from opendecision.errors import BackendError, InputTooLongError
 from opendecision.memory import check_memory
+from opendecision.schemas import HEAD_TAIL_MARKER, TruncationMode
 
 if TYPE_CHECKING:
     from opendecision.schemas import DecisionRequest, StatementRequest
@@ -438,9 +444,13 @@ class LarghaProtocolMixin:
     batch_size: int
     max_length: int
     max_options: int = MAX_OPTIONS
+    truncation: TruncationMode = "head_tail"
     _tokenizer: Any
     _lock: threading.RLock
     _truncated_candidates: int
+    _item_truncated: bool
+    _last_truncated: list[bool]
+    _last_statement_truncated: list[bool]
     _temperatures: tuple[float, float, float]
 
     def _escape_largha(self, text: str) -> str:
@@ -482,7 +492,9 @@ class LarghaProtocolMixin:
         canonical_sort: bool,
         labels: list[str] | None = None,
         what: str = "Question and options",
+        truncation: TruncationMode | None = None,
     ) -> tuple[list[int], list[int], int, list[int]]:
+        mode = validate_truncation_mode(truncation) if truncation is not None else self.truncation
         k = len(options)
         if not 1 <= k <= self.max_options:
             raise BackendError(
@@ -509,16 +521,50 @@ class LarghaProtocolMixin:
 
         # Sequence: <bos> head <eos> (<mask> opt_0 ... <mask> opt_{k-1}) <eos> state <eos>
         required = 1 + len(head_ids) + 1 + sum(len(span) for span in opt_spans) + 1 + 1
-        minimum_state = min(MIN_STATE_TOKENS, len(state_ids))
-        if required + minimum_state > self.max_length:
-            raise BackendError(
-                f"{what} are too long for max_length while preserving state. "
-                "Shorten them or raise max_length within the model's context limit."
-            )
-        room = self.max_length - required
-        if len(state_ids) > room:
-            state_ids = state_ids[:room]
+        untruncated_total = required + len(state_ids)
+        if untruncated_total <= self.max_length:
+            self._item_truncated = False
+        else:
+            if mode == "error":
+                raise InputTooLongError(
+                    f"Prompt requires {untruncated_total} tokens, exceeding "
+                    f"max_length={self.max_length} with truncation='error'."
+                )
+            minimum_state = min(MIN_STATE_TOKENS, len(state_ids))
+            if required + minimum_state > self.max_length or not state_ids:
+                raise BackendError(
+                    f"{what} are too long for max_length while preserving state. "
+                    "Shorten them or raise max_length within the model's context limit."
+                )
+            room = self.max_length - required
+            if mode == "head_tail":
+                marker_overhead = max(1, len(self._encode_largha_tokens(HEAD_TAIL_MARKER)))
+                budget = min(len(state_ids) - 1, max(2, room - marker_overhead))
+                min_budget = (
+                    max(2, minimum_state - marker_overhead)
+                    if len(state_ids) >= 2
+                    else minimum_state
+                )
+            else:
+                budget = min(len(state_ids) - 1, room)
+                min_budget = minimum_state
+            fitted_ids: list[int] | None = None
+            while budget >= min_budget:
+                shortened = slice_state_text(
+                    self._tokenizer, state_ids, budget, mode, self._escape_largha
+                )
+                cand_ids = self._encode_largha_tokens(shortened)
+                if len(cand_ids) <= room:
+                    fitted_ids = cand_ids
+                    break
+                budget -= max(1, len(cand_ids) - room)
+            if fitted_ids is None:
+                raise BackendError(
+                    "Cannot fit input without losing the question, options, or reserved state."
+                )
+            state_ids = fitted_ids
             self._truncated_candidates += 1
+            self._item_truncated = True
 
         ids: list[int] = [cls_id, *head_ids, sep_id]
         markers: list[int] = []
@@ -587,7 +633,7 @@ class LarghaProtocolMixin:
                     unpermuted[orig_idx] = value
                 scaled_rows.append(unpermuted)
             return scaled_rows
-        except BackendError:
+        except (BackendError, InputTooLongError):
             raise
         except Exception as exc:
             raise BackendError(
@@ -599,6 +645,7 @@ class LarghaProtocolMixin:
         self, requests: list[DecisionRequest]
     ) -> list[tuple[list[int], list[int], int, list[int]]]:
         items: list[tuple[list[int], list[int], int, list[int]]] = []
+        self._last_truncated = []
         for request in requests:
             is_score = bool(getattr(request, "_is_score", False))
             if is_score:
@@ -620,8 +667,10 @@ class LarghaProtocolMixin:
                     canonical_sort=canonical,
                     labels=request.labels,
                     what="Question and choices",
+                    truncation=resolve_truncation_mode(request, self.truncation),
                 )
             )
+            self._last_truncated.append(self._item_truncated)
         return items
 
     def _build_largha_statement_items(
@@ -630,6 +679,7 @@ class LarghaProtocolMixin:
         from opendecision.guards import GUARD_NOUL_SPECS
 
         items: list[tuple[list[int], list[int], int, list[int]]] = []
+        self._last_statement_truncated = []
         for request in requests:
             noul_opts = getattr(request, "_noul_options", None) or GUARD_NOUL_SPECS.get(
                 request.statement
@@ -652,8 +702,10 @@ class LarghaProtocolMixin:
                     options=[f"false: {false_desc}", f"true: {true_desc}"],
                     canonical_sort=False,
                     what="Statement",
+                    truncation=resolve_truncation_mode(request, self.truncation),
                 )
             )
+            self._last_statement_truncated.append(self._item_truncated)
         return items
 
     def _score_largha_decisions(self, requests: list[DecisionRequest]) -> list[list[float]]:
@@ -702,7 +754,9 @@ class LarghaBackend(LarghaProtocolMixin):
         template: str = "default",
         precision: str | None = None,
         model_path: str | None = None,
+        truncation: TruncationMode = "head_tail",
     ) -> None:
+        self.truncation: TruncationMode = validate_truncation_mode(truncation)
         defaults = backend_options("largha")
         name = defaults["name"] if name is None else name
         model_id = defaults["model_id"] if model_id is None else model_id
@@ -745,6 +799,9 @@ class LarghaBackend(LarghaProtocolMixin):
         self._torch: Any = None
         self._lock = threading.RLock()
         self._truncated_candidates = 0
+        self._item_truncated = False
+        self._last_truncated: list[bool] = []
+        self._last_statement_truncated: list[bool] = []
         self.load_time_ms: float | None = None
 
     @property
@@ -763,7 +820,8 @@ class LarghaBackend(LarghaProtocolMixin):
             "load_time_ms": self.load_time_ms,
             "model_file_size_bytes": self._model_file_size_bytes,
             "truncated_candidates": self._truncated_candidates,
-            "truncation": "state-prefix-only; full question and options preserved",
+            "truncation": f"state-{self.truncation}; full question and options preserved",
+            "truncation_mode": self.truncation,
         }
 
     def load(self) -> None:

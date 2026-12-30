@@ -162,9 +162,16 @@ def test_state_prefix_is_truncated_but_question_and_options_survive():
             [DecisionRequest(state=long_state, question="the question", choices=["a", "best"])]
         )
     prefix = backend._tokenizer.decode(backend.prefixes[0])
-    assert "w0" in prefix and "w499" not in prefix
+    assert "w0" in prefix and "w499" in prefix and "w250" not in prefix
     assert "the question" in backend.suffixes[0] and "B. best" in backend.suffixes[0]
     assert backend.metadata["truncated_states"] == 1
+    prefix_only = fake_backend(max_length=128, truncation="prefix")
+    with pytest.warns(UserWarning, match="State truncated for 1"):
+        prefix_only.score_batch(
+            [DecisionRequest(state=long_state, question="the question", choices=["a", "best"])]
+        )
+    prefix_only_text = prefix_only._tokenizer.decode(prefix_only.prefixes[0])
+    assert "w0" in prefix_only_text and "w499" not in prefix_only_text
     with pytest.raises(BackendError, match="too long"):
         backend.score_batch(
             [DecisionRequest(state="s", question=" ".join(["q"] * 100), choices=["a", "b"])]

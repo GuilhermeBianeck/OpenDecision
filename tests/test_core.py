@@ -233,8 +233,18 @@ def test_structured_state_renders_deterministically():
     )
     with pytest.raises(ValidationError, match="state values"):
         DecisionRequest(state={"bad": {1, 2}}, question="q", choices=["a", "b"])
+    assert (
+        len(
+            DecisionRequest(state={"k": "x" * 262_200}, question="q", choices=["a", "b"]).state_text
+        )
+        > 262_144
+    )
     with pytest.raises(ValidationError, match="more than"):
-        DecisionRequest(state={"k": "x" * 262_200}, question="q", choices=["a", "b"])
+        DecisionRequest(
+            state={"k": "x" * 262_200}, question="q", choices=["a", "b"], truncation="error"
+        )
+    with pytest.raises(ValidationError, match="more than"):
+        DecisionRequest(state={"k": "x" * 2_097_200}, question="q", choices=["a", "b"])
 
 
 def test_option_descriptions_reach_the_backend_but_results_key_by_label():

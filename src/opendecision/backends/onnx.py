@@ -282,10 +282,16 @@ class OnnxBackend(LarghaProtocolMixin, TransformersBackend):
         statements: list[StatementRequest],
     ) -> tuple[list[list[float]], list[list[float]]]:
         if self.family != "largha":
+            self._last_truncated = []
+            self._last_statement_truncated = []
             d_rows = super().score_batch(decisions) if decisions else []
+            d_trunc = list(self._last_truncated)
             s_rows = super().score_statements(statements) if statements else []
+            self._last_truncated = d_trunc
             return d_rows, s_rows
         if not decisions and not statements:
+            self._last_truncated = []
+            self._last_statement_truncated = []
             return [], []
         with self._lock:
             self.load()

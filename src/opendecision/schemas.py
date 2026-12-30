@@ -8,11 +8,16 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
+from .errors import InputTooLongError
 from .images import MAX_IMAGES, validate_images
 
 Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+TruncationMode = Literal["head_tail", "prefix", "error"]
+TRUNCATION_MODES: tuple[TruncationMode, ...] = ("head_tail", "prefix", "error")
+HEAD_TAIL_MARKER = "\n...\n"
 
-MAX_STATE_CHARACTERS = 262_144
+MAX_STATE_CHARACTERS = 2_097_152
+MAX_STRICT_STATE_CHARACTERS = 262_144
 MAX_QUESTIONS_PER_STATE = 128
 MAX_WIDE_CHOICES = 2048
 
@@ -102,11 +107,16 @@ def render_state(state: StateValue) -> str:
     raise ValueError("state must be text, a record, or a list of texts")
 
 
-def validate_state(value: StateValue) -> StateValue:
+def validate_state(
+    value: StateValue,
+    *,
+    truncation: TruncationMode | None = None,
+) -> StateValue:
     """Reject unrenderable or oversized state at the boundary, before any model runs."""
     rendered = render_state(value)
-    if len(rendered) > MAX_STATE_CHARACTERS:
-        raise ValueError(f"state renders to more than {MAX_STATE_CHARACTERS} characters")
+    limit = MAX_STRICT_STATE_CHARACTERS if truncation == "error" else MAX_STATE_CHARACTERS
+    if len(rendered) > limit:
+        raise InputTooLongError(f"state renders to more than {limit} characters")
     return value
 
 
@@ -277,6 +287,7 @@ class DecisionRequest(PublicModel):
     margin_threshold: Probability | None = None
     idk_cutoff: Probability | None = None
     include_raw_scores: bool = False
+    truncation: TruncationMode | None = None
     # Base64 data URIs, read by vision backends; see opendecision.images.
     images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
     _is_score: bool = PrivateAttr(default=False)
@@ -284,6 +295,12 @@ class DecisionRequest(PublicModel):
     _validate_images = field_validator("images")(classmethod(lambda cls, v: validate_images(v)))
 
     _validate_state = field_validator("state")(classmethod(lambda cls, v: validate_state(v)))
+
+    @model_validator(mode="after")
+    def _enforce_strict_state_limit(self) -> DecisionRequest:
+        if self.truncation == "error":
+            validate_state(self.state, truncation="error")
+        return self
 
     @field_validator("question")
     @classmethod
@@ -325,8 +342,15 @@ class WideDecisionRequest(PublicModel):
     margin_threshold: Probability | None = None
     idk_cutoff: Probability | None = None
     include_raw_scores: bool = False
+    truncation: TruncationMode | None = None
 
     _validate_state = field_validator("state")(classmethod(lambda cls, v: validate_state(v)))
+
+    @model_validator(mode="after")
+    def _enforce_strict_state_limit(self) -> WideDecisionRequest:
+        if self.truncation == "error":
+            validate_state(self.state, truncation="error")
+        return self
 
     @field_validator("question")
     @classmethod
@@ -354,6 +378,7 @@ class StatementRequest(PublicModel):
     abstain_threshold: Probability | None = None
     margin_threshold: Probability | None = None
     unsupported_threshold: Probability | None = None
+    truncation: TruncationMode | None = None
     # Base64 data URIs, read by vision backends; see opendecision.images.
     images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
     _noul_options: tuple[str, tuple[tuple[bool, str], ...]] | None = PrivateAttr(default=None)
@@ -361,6 +386,12 @@ class StatementRequest(PublicModel):
     _validate_images = field_validator("images")(classmethod(lambda cls, v: validate_images(v)))
 
     _validate_state = field_validator("state")(classmethod(lambda cls, v: validate_state(v)))
+
+    @model_validator(mode="after")
+    def _enforce_strict_state_limit(self) -> StatementRequest:
+        if self.truncation == "error":
+            validate_state(self.state, truncation="error")
+        return self
 
     @field_validator("statement")
     @classmethod
@@ -388,8 +419,15 @@ class ScoreRequest(PublicModel):
     abstain_threshold: Probability | None = None
     margin_threshold: Probability | None = None
     include_raw_scores: bool = False
+    truncation: TruncationMode | None = None
 
     _validate_state = field_validator("state")(classmethod(lambda cls, v: validate_state(v)))
+
+    @model_validator(mode="after")
+    def _enforce_strict_state_limit(self) -> ScoreRequest:
+        if self.truncation == "error":
+            validate_state(self.state, truncation="error")
+        return self
 
     @field_validator("question")
     @classmethod
@@ -619,12 +657,19 @@ class QuestionsRequest(PublicModel):
 
     state: StateValue
     questions: dict[str, Question] = Field(min_length=1, max_length=MAX_QUESTIONS_PER_STATE)
+    truncation: TruncationMode | None = None
     # Base64 data URIs, read by vision backends; see opendecision.images.
     images: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
 
     _validate_images = field_validator("images")(classmethod(lambda cls, v: validate_images(v)))
 
     _validate_state = field_validator("state")(classmethod(lambda cls, v: validate_state(v)))
+
+    @model_validator(mode="after")
+    def _enforce_strict_state_limit(self) -> QuestionsRequest:
+        if self.truncation == "error":
+            validate_state(self.state, truncation="error")
+        return self
 
     @field_validator("questions")
     @classmethod

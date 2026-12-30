@@ -2,8 +2,10 @@
 
 from .api import DecisionModel
 from .calibration import CalibrationProfile, fit_ltt_cutoff, fit_temperature
-from .errors import CalibrationError
+from .errors import CalibrationError, InputTooLongError
 from .schemas import (
+    MAX_STATE_CHARACTERS,
+    MAX_STRICT_STATE_CHARACTERS,
     BooleanQuestion,
     BooleanResult,
     BoxResult,
@@ -18,6 +20,7 @@ from .schemas import (
     ScoreRequest,
     ScoreResult,
     StatementRequest,
+    TruncationMode,
 )
 
 __version__ = "0.2.0"
@@ -37,7 +40,11 @@ __all__ = [
     "ScoreRequest",
     "ScoreResult",
     "StatementRequest",
+    "TruncationMode",
+    "MAX_STATE_CHARACTERS",
+    "MAX_STRICT_STATE_CHARACTERS",
     "CalibrationError",
+    "InputTooLongError",
     "CalibrationProfile",
     "fit_ltt_cutoff",
     "fit_temperature",

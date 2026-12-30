@@ -173,23 +173,27 @@ class DecisionPrompt:
         with self._lock:
             self.load()
             self._truncated_states = 0
+            self._last_statement_truncated = [False] * len(requests)
             results: list[list[float] | None] = [None] * len(requests)
-            for state_text, indexes in self._grouped(
-                [self._escape(self._request_state_text(r)) for r in requests]
-            ).items():
+            for (state_text, mode), indexes in self._grouped_requests(requests).items():
                 specs = [
                     decision_statement_spec(requests[index], self.prompt_format, self._escape)
                     for index in indexes
                 ]
                 suffixes = [self._question_text(q, opts) for q, opts, _ in specs]
                 self._active_counts = [len(opts) for _, opts, _ in specs]
+                self._active_truncation = mode
+                self._group_truncated = False
                 self._share_prefix = len(indexes) > 1
                 try:
                     rows = self._guard(lambda: self._run_group(state_text, suffixes))
                 finally:
                     self._active_counts = None
+                    self._active_truncation = None
                     self._share_prefix = False
+                group_was_truncated = self._group_truncated
                 for index, row, (_, _, true_first) in zip(indexes, rows, specs):
+                    self._last_statement_truncated[index] = group_was_truncated
                     results[index] = (
                         [row[0], NO_UNKNOWN, row[1]] if true_first else [row[1], NO_UNKNOWN, row[0]]
                     )

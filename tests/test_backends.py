@@ -135,7 +135,7 @@ def test_truncation_retains_whole_question_and_choice_and_warns():
         )
     premises, hypotheses, _ = backend._tokenizer.batches[0]
     assert len(premises[0].split()) >= 32
-    assert "state99" not in premises[0]
+    assert "state0" in premises[0] and "state99" in premises[0] and "state50" not in premises[0]
     assert "the complete decision question" in hypotheses[0]
     assert "first candidate stays complete" in hypotheses[0]
     assert "second candidate also complete" in hypotheses[1]
@@ -169,7 +169,7 @@ def test_statement_state_truncation_preserves_the_statement():
     assert len(rows) == 1
     premises, hypotheses, _ = backend._tokenizer.batches[0]
     assert hypotheses == ["keep me"]
-    assert "w199" not in premises[0]
+    assert "w0" in premises[0] and "w199" in premises[0] and "w100" not in premises[0]
     assert backend.metadata["truncated_candidates"] == 1
 
 

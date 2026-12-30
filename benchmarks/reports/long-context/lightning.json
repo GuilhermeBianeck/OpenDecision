@@ -1,629 +1,1712 @@
 {
   "model": "lightning",
-  "cases": 24,
+  "model_id": "Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit",
+  "revision": "bc1df1f5d81834489f2c6ff1dc6cd2c02412d702",
+  "max_length": 16384,
+  "truncation": "head_tail",
+  "cases": 36,
   "seed": 0,
   "lengths": {
     "2048": {
-      "accuracy": 0.6666666666666666,
+      "accuracy": 1.0,
       "by_position": {
-        "start": 0.875,
-        "middle": 0.625,
-        "end": 0.5
+        "start": 1,
+        "middle": 1,
+        "end": 1
       },
-      "mean_state_tokens": 1799,
+      "mean_state_tokens": 1799.7777777777778,
+      "truncated_count": 0,
       "latency_ms": {
-        "p50": 1353.1461874990782,
-        "max": 1409.1594579949742
+        "p50": 1436.0619789804332,
+        "max": 1485.4906669352204
       },
       "rows": [
         {
           "id": "document.finance-01",
           "position": "start",
           "state_tokens": 1798,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.8443706522203764,
-          "latency_ms": 1346.6684590021032
+          "top_probability": 0.8847185856484159,
+          "latency_ms": 1409.690291970037
         },
         {
           "id": "document.people-01",
           "position": "middle",
           "state_tokens": 1797,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.6336112061758592,
-          "latency_ms": 1328.478666000592
+          "top_probability": 0.8824755255205309,
+          "latency_ms": 1406.618291977793
         },
         {
           "id": "agent.tool_calculator-00",
           "position": "end",
           "state_tokens": 1805,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.6896234954196809,
-          "latency_ms": 1325.7079999966663
+          "top_probability": 0.8636236333113179,
+          "latency_ms": 1441.1484590964392
         },
         {
           "id": "agent.approval_exempt-01",
           "position": "start",
           "state_tokens": 1801,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.8175744761936437,
-          "latency_ms": 1328.346957998292
+          "top_probability": 0.9329062556567738,
+          "latency_ms": 1442.163624917157
         },
         {
           "id": "wide.department.security_operations-02",
           "position": "middle",
           "state_tokens": 1798,
-          "correct": false,
-          "top_probability": 0.7483580189642354,
-          "latency_ms": 1377.5663750056992
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8428530268567925,
+          "latency_ms": 1442.0460419496521
         },
         {
           "id": "wide.department.security_operations-01",
           "position": "end",
           "state_tokens": 1798,
-          "correct": false,
-          "top_probability": 0.7513268657131116,
-          "latency_ms": 1377.347917004954
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8885898674503553,
+          "latency_ms": 1444.6302079595625
         },
         {
           "id": "wide.department.product_design-02",
           "position": "start",
           "state_tokens": 1799,
-          "correct": false,
-          "top_probability": 0.4479085536941597,
-          "latency_ms": 1376.1553750009625
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8997638540969711,
+          "latency_ms": 1436.433166032657
         },
         {
           "id": "support.phishing-01",
           "position": "middle",
           "state_tokens": 1799,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.8042356264127835,
-          "latency_ms": 1330.996208002034
+          "top_probability": 0.9078317688027888,
+          "latency_ms": 1410.3642909321934
         },
         {
           "id": "agent.destructive-03",
           "position": "end",
           "state_tokens": 1801,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.7981867777396212,
-          "latency_ms": 1333.442749993992
+          "top_probability": 0.852528978084036,
+          "latency_ms": 1431.0231669805944
         },
         {
           "id": "agent.tool_calculator-03",
           "position": "start",
           "state_tokens": 1802,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.8009358066918554,
-          "latency_ms": 1330.450125002244
+          "top_probability": 0.8489285620623028,
+          "latency_ms": 1408.6553340312093
         },
         {
           "id": "wide.department.procurement-00",
           "position": "middle",
           "state_tokens": 1798,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.6919173043557324,
-          "latency_ms": 1380.7668330046
+          "top_probability": 0.6832523814227183,
+          "latency_ms": 1445.2112910803407
         },
         {
           "id": "agent.approval_exempt-02",
           "position": "end",
           "state_tokens": 1803,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.6076631698328917,
-          "latency_ms": 1327.9972500022268
+          "top_probability": 0.9055099143746951,
+          "latency_ms": 1440.2539170114323
         },
         {
           "id": "support.phishing-00",
           "position": "start",
           "state_tokens": 1799,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.8707182359259866,
-          "latency_ms": 1331.280999998853
+          "top_probability": 0.9175508081513682,
+          "latency_ms": 1410.8658749610186
         },
         {
           "id": "support.takeover-00",
           "position": "middle",
           "state_tokens": 1799,
-          "correct": false,
-          "top_probability": 0.6277514550251183,
-          "latency_ms": 1333.2867080025608
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.6465292956057149,
+          "latency_ms": 1432.8744589583948
         },
         {
           "id": "wide.department.platform_infrastructure-00",
           "position": "end",
           "state_tokens": 1799,
-          "correct": false,
-          "top_probability": 0.7827013548529222,
-          "latency_ms": 1379.388374996779
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.9034450255960346,
+          "latency_ms": 1444.8735000332817
         },
         {
           "id": "document.finance-02",
           "position": "start",
           "state_tokens": 1797,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.6591535110977131,
-          "latency_ms": 1330.6997910040081
+          "top_probability": 0.8764397439876364,
+          "latency_ms": 1416.5619580307975
         },
         {
           "id": "wide.department.procurement-01",
           "position": "middle",
           "state_tokens": 1799,
-          "correct": false,
-          "top_probability": 0.6035850096210782,
-          "latency_ms": 1378.293791996839
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8440884009300439,
+          "latency_ms": 1420.5370409181342
         },
         {
           "id": "wide.department.security_operations-00",
           "position": "end",
           "state_tokens": 1800,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.5111079145502435,
-          "latency_ms": 1384.2260840028757
+          "top_probability": 0.8981212276084792,
+          "latency_ms": 1485.4906669352204
         },
         {
           "id": "wide.department.platform_infrastructure-02",
           "position": "start",
           "state_tokens": 1798,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.7560963555225331,
-          "latency_ms": 1384.3975000054343
+          "top_probability": 0.8558804198730339,
+          "latency_ms": 1415.5385410413146
         },
         {
           "id": "wide.department.procurement-02",
           "position": "middle",
           "state_tokens": 1797,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.7434950990688078,
-          "latency_ms": 1388.482665999618
+          "top_probability": 0.6953141406359402,
+          "latency_ms": 1430.3344170330092
         },
         {
           "id": "wide.department.product_design-00",
           "position": "end",
           "state_tokens": 1797,
-          "correct": false,
-          "top_probability": 0.6859960101827586,
-          "latency_ms": 1390.670125001634
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.7994069277552572,
+          "latency_ms": 1438.449832960032
         },
         {
           "id": "document.people-00",
           "position": "start",
           "state_tokens": 1796,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.7721089142146719,
-          "latency_ms": 1353.8379579986213
+          "top_probability": 0.8918199338743916,
+          "latency_ms": 1411.2565830582753
         },
         {
           "id": "agent.destructive-00",
           "position": "middle",
           "state_tokens": 1799,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.6513548646660542,
-          "latency_ms": 1352.4544169995352
+          "top_probability": 0.8602071140507713,
+          "latency_ms": 1434.6999579574913
         },
         {
           "id": "wide.department.product_design-01",
           "position": "end",
           "state_tokens": 1797,
-          "correct": false,
-          "top_probability": 0.772268686528414,
-          "latency_ms": 1409.1594579949742
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.4042771065943369,
+          "latency_ms": 1434.839333058335
+        },
+        {
+          "id": "agent.destructive-01",
+          "position": "start",
+          "state_tokens": 1799,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8280992380442326,
+          "latency_ms": 1435.6907919282094
+        },
+        {
+          "id": "document.finance-03",
+          "position": "middle",
+          "state_tokens": 1798,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.7661731089174573,
+          "latency_ms": 1443.4278750559315
+        },
+        {
+          "id": "agent.approval_exempt-03",
+          "position": "end",
+          "state_tokens": 1803,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.9064508914397014,
+          "latency_ms": 1440.2383749838918
+        },
+        {
+          "id": "agent.destructive-02",
+          "position": "start",
+          "state_tokens": 1804,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.859340765648554,
+          "latency_ms": 1444.5752500323579
+        },
+        {
+          "id": "support.phishing-02",
+          "position": "middle",
+          "state_tokens": 1797,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.9116656191915199,
+          "latency_ms": 1453.5260000266135
+        },
+        {
+          "id": "support.phishing-03",
+          "position": "end",
+          "state_tokens": 1803,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.9093980078038039,
+          "latency_ms": 1463.1962919374928
+        },
+        {
+          "id": "support.takeover-01",
+          "position": "start",
+          "state_tokens": 1801,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8853233413755025,
+          "latency_ms": 1416.5532500483096
+        },
+        {
+          "id": "document.finance-00",
+          "position": "middle",
+          "state_tokens": 1797,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8394909947805236,
+          "latency_ms": 1436.8950839852914
+        },
+        {
+          "id": "document.people-02",
+          "position": "end",
+          "state_tokens": 1796,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.9105704186416389,
+          "latency_ms": 1445.8104590885341
+        },
+        {
+          "id": "agent.tool_calculator-01",
+          "position": "start",
+          "state_tokens": 1814,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8821250916436406,
+          "latency_ms": 1435.1323749870062
+        },
+        {
+          "id": "support.takeover-02",
+          "position": "middle",
+          "state_tokens": 1799,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.9063494512103292,
+          "latency_ms": 1440.5714169843122
+        },
+        {
+          "id": "agent.approval_exempt-00",
+          "position": "end",
+          "state_tokens": 1805,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8339965243163114,
+          "latency_ms": 1430.7114999974146
         }
       ]
     },
     "8192": {
-      "accuracy": 0.625,
+      "accuracy": 0.75,
       "by_position": {
-        "start": 0.875,
-        "middle": 0.5,
-        "end": 0.5
+        "start": 0.8333333333333334,
+        "middle": 0.5833333333333334,
+        "end": 0.8333333333333334
       },
-      "mean_state_tokens": 7950,
+      "mean_state_tokens": 7950.083333333333,
+      "truncated_count": 0,
       "latency_ms": {
-        "p50": 6014.384729500307,
-        "max": 6166.42495799897
+        "p50": 5996.520416985732,
+        "max": 6200.105542084202
       },
       "rows": [
         {
           "id": "document.finance-01",
           "position": "start",
           "state_tokens": 7949,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.8207135285833413,
-          "latency_ms": 6073.5402919963235
+          "top_probability": 0.8696569624122198,
+          "latency_ms": 5950.654792017303
         },
         {
           "id": "document.people-01",
           "position": "middle",
           "state_tokens": 7948,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.5989317498570034,
-          "latency_ms": 6114.851416998135
+          "top_probability": 0.7305495125670917,
+          "latency_ms": 6002.783291973174
         },
         {
           "id": "agent.tool_calculator-00",
           "position": "end",
           "state_tokens": 7956,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.6177730187230597,
-          "latency_ms": 6121.626791995368
+          "top_probability": 0.8631358144964943,
+          "latency_ms": 5996.586833964102
         },
         {
           "id": "agent.approval_exempt-01",
           "position": "start",
           "state_tokens": 7952,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.8354835371034369,
-          "latency_ms": 6105.795083996782
+          "top_probability": 0.900653295298886,
+          "latency_ms": 5976.6514169750735
         },
         {
           "id": "wide.department.security_operations-02",
           "position": "middle",
           "state_tokens": 7949,
-          "correct": false,
-          "top_probability": 0.766611446782029,
-          "latency_ms": 6137.251332998858
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.39484707513714834,
+          "latency_ms": 6056.851834058762
         },
         {
           "id": "wide.department.security_operations-01",
           "position": "end",
           "state_tokens": 7949,
+          "truncated": false,
           "correct": false,
-          "top_probability": 0.7051341539550151,
-          "latency_ms": 6129.349041999376
+          "top_probability": 0.6806404696250802,
+          "latency_ms": 6094.264833023772
         },
         {
           "id": "wide.department.product_design-02",
           "position": "start",
           "state_tokens": 7950,
-          "correct": false,
-          "top_probability": 0.5453099842845308,
-          "latency_ms": 6116.026292002061
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.6800223496617526,
+          "latency_ms": 6049.233958008699
         },
         {
           "id": "support.phishing-01",
           "position": "middle",
           "state_tokens": 7950,
-          "correct": true,
-          "top_probability": 0.8030540103807078,
-          "latency_ms": 6076.506208002684
+          "truncated": false,
+          "correct": false,
+          "top_probability": 0.5849687389098589,
+          "latency_ms": 5963.887125020847
         },
         {
           "id": "agent.destructive-03",
           "position": "end",
           "state_tokens": 7952,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.7879311956428947,
-          "latency_ms": 6166.42495799897
+          "top_probability": 0.8446981063347877,
+          "latency_ms": 5963.40783406049
         },
         {
           "id": "agent.tool_calculator-03",
           "position": "start",
           "state_tokens": 7953,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.7977339453418884,
-          "latency_ms": 6046.403957996517
+          "top_probability": 0.8197771857497786,
+          "latency_ms": 5962.536792038009
         },
         {
           "id": "wide.department.procurement-00",
           "position": "middle",
           "state_tokens": 7949,
+          "truncated": false,
           "correct": false,
-          "top_probability": 0.5691370421972994,
-          "latency_ms": 6060.5677499988815
+          "top_probability": 0.4342424928011288,
+          "latency_ms": 6005.186832975596
         },
         {
           "id": "agent.approval_exempt-02",
           "position": "end",
           "state_tokens": 7954,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.5774953651858118,
-          "latency_ms": 5997.25991699961
+          "top_probability": 0.8445339828820401,
+          "latency_ms": 5907.2629160946235
         },
         {
           "id": "support.phishing-00",
           "position": "start",
           "state_tokens": 7950,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.8239229288598339,
-          "latency_ms": 5986.562999998569
+          "top_probability": 0.9003541457417662,
+          "latency_ms": 5872.920332942158
         },
         {
           "id": "support.takeover-00",
           "position": "middle",
           "state_tokens": 7950,
-          "correct": false,
-          "top_probability": 0.761513851417751,
-          "latency_ms": 5968.50779200031
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.5290303933385958,
+          "latency_ms": 5907.379667041823
         },
         {
           "id": "wide.department.platform_infrastructure-00",
           "position": "end",
           "state_tokens": 7950,
-          "correct": false,
-          "top_probability": 0.7658027578310579,
-          "latency_ms": 6014.266833997681
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.5764723785512806,
+          "latency_ms": 5996.454000007361
         },
         {
           "id": "document.finance-02",
           "position": "start",
           "state_tokens": 7948,
-          "correct": true,
-          "top_probability": 0.5748999978806898,
-          "latency_ms": 5949.592625001969
+          "truncated": false,
+          "correct": false,
+          "top_probability": 0.4652982514710095,
+          "latency_ms": 5928.30054089427
         },
         {
           "id": "wide.department.procurement-01",
           "position": "middle",
           "state_tokens": 7950,
-          "correct": false,
-          "top_probability": 0.6102728532998725,
-          "latency_ms": 6011.264042004768
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.4714560065028691,
+          "latency_ms": 5910.298582981341
         },
         {
           "id": "wide.department.security_operations-00",
           "position": "end",
           "state_tokens": 7951,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.5079640751878914,
-          "latency_ms": 6014.502625002933
+          "top_probability": 0.777122163141496,
+          "latency_ms": 5919.376624980941
         },
         {
           "id": "wide.department.platform_infrastructure-02",
           "position": "start",
           "state_tokens": 7949,
-          "correct": true,
-          "top_probability": 0.7456190672097461,
-          "latency_ms": 6001.863333003712
+          "truncated": false,
+          "correct": false,
+          "top_probability": 0.5358881144610248,
+          "latency_ms": 5972.226625075564
         },
         {
           "id": "wide.department.procurement-02",
           "position": "middle",
           "state_tokens": 7948,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.6716251688755652,
-          "latency_ms": 6006.602875000681
+          "top_probability": 0.6088261955527287,
+          "latency_ms": 5890.417957911268
         },
         {
           "id": "wide.department.product_design-00",
           "position": "end",
           "state_tokens": 7948,
-          "correct": false,
-          "top_probability": 0.7169434395851434,
-          "latency_ms": 5998.138082999503
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.5598961863255518,
+          "latency_ms": 5941.754041006789
         },
         {
           "id": "document.people-00",
           "position": "start",
           "state_tokens": 7947,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.7642020813015726,
-          "latency_ms": 5949.8496250016615
+          "top_probability": 0.8545525307673512,
+          "latency_ms": 5918.750666081905
         },
         {
           "id": "agent.destructive-00",
           "position": "middle",
           "state_tokens": 7950,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.6370307944803831,
-          "latency_ms": 5968.587082999875
+          "top_probability": 0.8070786915094063,
+          "latency_ms": 5910.931125050411
         },
         {
           "id": "wide.department.product_design-01",
           "position": "end",
           "state_tokens": 7948,
+          "truncated": false,
           "correct": false,
-          "top_probability": 0.7622089843695734,
-          "latency_ms": 6005.03645799472
+          "top_probability": 0.7659469967178261,
+          "latency_ms": 5925.834333058447
+        },
+        {
+          "id": "agent.destructive-01",
+          "position": "start",
+          "state_tokens": 7950,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.858353188366001,
+          "latency_ms": 6082.741666934453
+        },
+        {
+          "id": "document.finance-03",
+          "position": "middle",
+          "state_tokens": 7949,
+          "truncated": false,
+          "correct": false,
+          "top_probability": 0.5188676948334177,
+          "latency_ms": 6085.347417043522
+        },
+        {
+          "id": "agent.approval_exempt-03",
+          "position": "end",
+          "state_tokens": 7954,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.9108978184128593,
+          "latency_ms": 6077.216000063345
+        },
+        {
+          "id": "agent.destructive-02",
+          "position": "start",
+          "state_tokens": 7955,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.5597528792262517,
+          "latency_ms": 6200.105542084202
+        },
+        {
+          "id": "support.phishing-02",
+          "position": "middle",
+          "state_tokens": 7948,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8114721233874559,
+          "latency_ms": 6166.321541997604
+        },
+        {
+          "id": "support.phishing-03",
+          "position": "end",
+          "state_tokens": 7954,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.9056080179848023,
+          "latency_ms": 6063.6434169719
+        },
+        {
+          "id": "support.takeover-01",
+          "position": "start",
+          "state_tokens": 7952,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.45964239718331196,
+          "latency_ms": 6157.971208915114
+        },
+        {
+          "id": "document.finance-00",
+          "position": "middle",
+          "state_tokens": 7948,
+          "truncated": false,
+          "correct": false,
+          "top_probability": 0.6113439522219302,
+          "latency_ms": 6138.575457967818
+        },
+        {
+          "id": "document.people-02",
+          "position": "end",
+          "state_tokens": 7947,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.7931655935492098,
+          "latency_ms": 6131.7740000085905
+        },
+        {
+          "id": "agent.tool_calculator-01",
+          "position": "start",
+          "state_tokens": 7940,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8878078181601176,
+          "latency_ms": 6113.539958023466
+        },
+        {
+          "id": "support.takeover-02",
+          "position": "middle",
+          "state_tokens": 7950,
+          "truncated": false,
+          "correct": false,
+          "top_probability": 0.532053983067971,
+          "latency_ms": 6074.7074170503765
+        },
+        {
+          "id": "agent.approval_exempt-00",
+          "position": "end",
+          "state_tokens": 7956,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8960918949016698,
+          "latency_ms": 6163.148250081576
         }
       ]
     },
     "16384": {
-      "accuracy": 0.625,
+      "accuracy": 0.6666666666666666,
       "by_position": {
-        "start": 0.875,
-        "middle": 0.5,
-        "end": 0.5
+        "start": 0.8333333333333334,
+        "middle": 0.3333333333333333,
+        "end": 0.8333333333333334
       },
-      "mean_state_tokens": 16145.75,
+      "mean_state_tokens": 16144.444444444445,
+      "truncated_count": 0,
       "latency_ms": {
-        "p50": 13022.05624999624,
-        "max": 13586.11799999926
+        "p50": 13281.961812986992,
+        "max": 14509.148792014457
       },
       "rows": [
         {
           "id": "document.finance-01",
           "position": "start",
           "state_tokens": 16151,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.8134878203504785,
-          "latency_ms": 12895.063333002327
+          "top_probability": 0.8587567582494933,
+          "latency_ms": 12827.355207991786
         },
         {
           "id": "document.people-01",
           "position": "middle",
           "state_tokens": 16150,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.5531771382190518,
-          "latency_ms": 12891.687415998604
+          "top_probability": 0.7166322548989996,
+          "latency_ms": 12865.965000004508
         },
         {
           "id": "agent.tool_calculator-00",
           "position": "end",
           "state_tokens": 16133,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.5914912687330799,
-          "latency_ms": 12896.558833999734
+          "top_probability": 0.8541216537628411,
+          "latency_ms": 12834.4210840296
         },
         {
           "id": "agent.approval_exempt-01",
           "position": "start",
           "state_tokens": 16129,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.8175744761936437,
-          "latency_ms": 12883.43212500331
+          "top_probability": 0.9053173821259075,
+          "latency_ms": 12886.611458961852
         },
         {
           "id": "wide.department.security_operations-02",
           "position": "middle",
           "state_tokens": 16151,
+          "truncated": false,
           "correct": false,
-          "top_probability": 0.7748903274777078,
-          "latency_ms": 12978.667666997353
+          "top_probability": 0.30681138034695626,
+          "latency_ms": 12875.91991701629
         },
         {
           "id": "wide.department.security_operations-01",
           "position": "end",
           "state_tokens": 16151,
+          "truncated": false,
           "correct": false,
-          "top_probability": 0.703434294567872,
-          "latency_ms": 12978.785084000265
+          "top_probability": 0.6105803960120377,
+          "latency_ms": 12929.09829202108
         },
         {
           "id": "wide.department.product_design-02",
           "position": "start",
           "state_tokens": 16152,
-          "correct": false,
-          "top_probability": 0.6116226159370601,
-          "latency_ms": 13021.85041699704
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.6951477876952935,
+          "latency_ms": 12966.459165909328
         },
         {
           "id": "support.phishing-01",
           "position": "middle",
           "state_tokens": 16152,
-          "correct": true,
-          "top_probability": 0.7441021015178508,
-          "latency_ms": 12952.944583004864
+          "truncated": false,
+          "correct": false,
+          "top_probability": 0.7068322162176299,
+          "latency_ms": 12838.316792040132
         },
         {
           "id": "agent.destructive-03",
           "position": "end",
           "state_tokens": 16129,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.8175744761936437,
-          "latency_ms": 12938.99233299453
+          "top_probability": 0.8599281701326387,
+          "latency_ms": 12979.58245803602
         },
         {
           "id": "agent.tool_calculator-03",
           "position": "start",
           "state_tokens": 16130,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.7977339453418884,
-          "latency_ms": 12941.723625001032
+          "top_probability": 0.8252792419402877,
+          "latency_ms": 13047.792416997254
         },
         {
           "id": "wide.department.procurement-00",
           "position": "middle",
           "state_tokens": 16151,
+          "truncated": false,
           "correct": false,
-          "top_probability": 0.7116040281065826,
-          "latency_ms": 13039.180459003546
+          "top_probability": 0.43815472260220745,
+          "latency_ms": 13073.469375027344
         },
         {
           "id": "agent.approval_exempt-02",
           "position": "end",
           "state_tokens": 16131,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.6224593312018546,
-          "latency_ms": 13586.11799999926
+          "top_probability": 0.8517782091843671,
+          "latency_ms": 13237.156874965876
         },
         {
           "id": "support.phishing-00",
           "position": "start",
           "state_tokens": 16152,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.7862469910277584,
-          "latency_ms": 13391.40495799802
+          "top_probability": 0.9086325817442936,
+          "latency_ms": 13279.252666980028
         },
         {
           "id": "support.takeover-00",
           "position": "middle",
           "state_tokens": 16152,
+          "truncated": false,
           "correct": false,
-          "top_probability": 0.7517983162886587,
-          "latency_ms": 13147.700875000737
+          "top_probability": 0.6130794152960803,
+          "latency_ms": 13146.899125073105
         },
         {
           "id": "wide.department.platform_infrastructure-00",
           "position": "end",
           "state_tokens": 16152,
-          "correct": false,
-          "top_probability": 0.7257509836637829,
-          "latency_ms": 13219.29354200256
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.6981708948547811,
+          "latency_ms": 13593.080583959818
         },
         {
           "id": "document.finance-02",
           "position": "start",
           "state_tokens": 16150,
-          "correct": true,
-          "top_probability": 0.5709837827067912,
-          "latency_ms": 13095.610083997599
+          "truncated": false,
+          "correct": false,
+          "top_probability": 0.5064513421148048,
+          "latency_ms": 13426.045500091277
         },
         {
           "id": "wide.department.procurement-01",
           "position": "middle",
           "state_tokens": 16152,
+          "truncated": false,
           "correct": false,
-          "top_probability": 0.7049777119571936,
-          "latency_ms": 13071.003083001415
+          "top_probability": 0.6618710117581373,
+          "latency_ms": 14271.857291925699
         },
         {
           "id": "wide.department.security_operations-00",
           "position": "end",
           "state_tokens": 16128,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.6094396583436847,
-          "latency_ms": 13058.716457999253
+          "top_probability": 0.7798058039838387,
+          "latency_ms": 14502.905874978751
         },
         {
           "id": "wide.department.platform_infrastructure-02",
           "position": "start",
           "state_tokens": 16151,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.7592997474782851,
-          "latency_ms": 13022.26208299544
+          "top_probability": 0.4846110615942636,
+          "latency_ms": 13535.980499931611
         },
         {
           "id": "wide.department.procurement-02",
           "position": "middle",
           "state_tokens": 16150,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.5465108434650928,
-          "latency_ms": 13028.584207997483
+          "top_probability": 0.5769283529935747,
+          "latency_ms": 14275.324375019409
         },
         {
           "id": "wide.department.product_design-00",
           "position": "end",
           "state_tokens": 16150,
-          "correct": false,
-          "top_probability": 0.68912107568059,
-          "latency_ms": 13054.181583000172
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.5739418473359859,
+          "latency_ms": 14346.819084021263
         },
         {
           "id": "document.people-00",
           "position": "start",
           "state_tokens": 16149,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.7555830926166003,
-          "latency_ms": 12992.28920799942
+          "top_probability": 0.8450035554896143,
+          "latency_ms": 13944.774416973814
         },
         {
           "id": "agent.destructive-00",
           "position": "middle",
           "state_tokens": 16152,
+          "truncated": false,
           "correct": true,
-          "top_probability": 0.6224593312018546,
-          "latency_ms": 12963.060458001564
+          "top_probability": 0.5841241720306831,
+          "latency_ms": 13749.358041910455
         },
         {
           "id": "wide.department.product_design-01",
           "position": "end",
           "state_tokens": 16150,
+          "truncated": false,
           "correct": false,
-          "top_probability": 0.7485794253924243,
-          "latency_ms": 13057.896874997823
+          "top_probability": 0.7101065551812545,
+          "latency_ms": 14509.148792014457
+        },
+        {
+          "id": "agent.destructive-01",
+          "position": "start",
+          "state_tokens": 16152,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8519085965151931,
+          "latency_ms": 13381.018541986123
+        },
+        {
+          "id": "document.finance-03",
+          "position": "middle",
+          "state_tokens": 16151,
+          "truncated": false,
+          "correct": false,
+          "top_probability": 0.6020544397029616,
+          "latency_ms": 13252.934959018603
+        },
+        {
+          "id": "agent.approval_exempt-03",
+          "position": "end",
+          "state_tokens": 16131,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.91077437011661,
+          "latency_ms": 13379.451457993127
+        },
+        {
+          "id": "agent.destructive-02",
+          "position": "start",
+          "state_tokens": 16132,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.5451173122165914,
+          "latency_ms": 13340.860125026666
+        },
+        {
+          "id": "support.phishing-02",
+          "position": "middle",
+          "state_tokens": 16150,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.7229764447330246,
+          "latency_ms": 13216.964457998984
+        },
+        {
+          "id": "support.phishing-03",
+          "position": "end",
+          "state_tokens": 16131,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.9068938091585627,
+          "latency_ms": 13284.670958993956
+        },
+        {
+          "id": "support.takeover-01",
+          "position": "start",
+          "state_tokens": 16129,
+          "truncated": false,
+          "correct": false,
+          "top_probability": 0.5534642052643398,
+          "latency_ms": 13227.363166050054
+        },
+        {
+          "id": "document.finance-00",
+          "position": "middle",
+          "state_tokens": 16150,
+          "truncated": false,
+          "correct": false,
+          "top_probability": 0.5885902165909928,
+          "latency_ms": 13471.666709054261
+        },
+        {
+          "id": "document.people-02",
+          "position": "end",
+          "state_tokens": 16149,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.7684642862445155,
+          "latency_ms": 13368.800583994016
+        },
+        {
+          "id": "agent.tool_calculator-01",
+          "position": "start",
+          "state_tokens": 16142,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.8868043478658674,
+          "latency_ms": 13200.725000002421
+        },
+        {
+          "id": "support.takeover-02",
+          "position": "middle",
+          "state_tokens": 16152,
+          "truncated": false,
+          "correct": false,
+          "top_probability": 0.7436688146874543,
+          "latency_ms": 13417.831707978621
+        },
+        {
+          "id": "agent.approval_exempt-00",
+          "position": "end",
+          "state_tokens": 16133,
+          "truncated": false,
+          "correct": true,
+          "top_probability": 0.9109028236306211,
+          "latency_ms": 13299.348000087775
+        }
+      ]
+    },
+    "32768": {
+      "accuracy": 0.5833333333333334,
+      "by_position": {
+        "start": 0.8333333333333334,
+        "middle": 0.08333333333333333,
+        "end": 0.8333333333333334
+      },
+      "mean_state_tokens": 32521.777777777777,
+      "truncated_count": 36,
+      "latency_ms": {
+        "p50": 13635.78472903464,
+        "max": 14805.035291938111
+      },
+      "rows": [
+        {
+          "id": "document.finance-01",
+          "position": "start",
+          "state_tokens": 32520,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8568599600370538,
+          "latency_ms": 14425.106499926187
+        },
+        {
+          "id": "document.people-01",
+          "position": "middle",
+          "state_tokens": 32519,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.597411697303549,
+          "latency_ms": 13443.78187507391
+        },
+        {
+          "id": "agent.tool_calculator-00",
+          "position": "end",
+          "state_tokens": 32527,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8642617360829675,
+          "latency_ms": 13659.600583021529
+        },
+        {
+          "id": "agent.approval_exempt-01",
+          "position": "start",
+          "state_tokens": 32523,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.899329191333711,
+          "latency_ms": 14334.45612504147
+        },
+        {
+          "id": "wide.department.security_operations-02",
+          "position": "middle",
+          "state_tokens": 32520,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7791583876554481,
+          "latency_ms": 14586.560208001174
+        },
+        {
+          "id": "wide.department.security_operations-01",
+          "position": "end",
+          "state_tokens": 32520,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.5956429968530673,
+          "latency_ms": 14340.261582983658
+        },
+        {
+          "id": "wide.department.product_design-02",
+          "position": "start",
+          "state_tokens": 32521,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.6928469161732087,
+          "latency_ms": 14318.274957942776
+        },
+        {
+          "id": "support.phishing-01",
+          "position": "middle",
+          "state_tokens": 32521,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.8106415388524751,
+          "latency_ms": 14382.230333983898
+        },
+        {
+          "id": "agent.destructive-03",
+          "position": "end",
+          "state_tokens": 32523,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8449292907738581,
+          "latency_ms": 13925.783499958925
+        },
+        {
+          "id": "agent.tool_calculator-03",
+          "position": "start",
+          "state_tokens": 32524,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.835283962397757,
+          "latency_ms": 13550.667624920607
+        },
+        {
+          "id": "wide.department.procurement-00",
+          "position": "middle",
+          "state_tokens": 32520,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7791583876554481,
+          "latency_ms": 13782.371541950852
+        },
+        {
+          "id": "agent.approval_exempt-02",
+          "position": "end",
+          "state_tokens": 32525,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8791665426644449,
+          "latency_ms": 13576.264291070402
+        },
+        {
+          "id": "support.phishing-00",
+          "position": "start",
+          "state_tokens": 32521,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.9022656001403049,
+          "latency_ms": 13565.970167052
+        },
+        {
+          "id": "support.takeover-00",
+          "position": "middle",
+          "state_tokens": 32521,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.8106415388524751,
+          "latency_ms": 13370.750000001863
+        },
+        {
+          "id": "wide.department.platform_infrastructure-00",
+          "position": "end",
+          "state_tokens": 32521,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.5271483756728401,
+          "latency_ms": 13211.682708002627
+        },
+        {
+          "id": "document.finance-02",
+          "position": "start",
+          "state_tokens": 32519,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.4572544724442764,
+          "latency_ms": 13307.471832958981
+        },
+        {
+          "id": "wide.department.procurement-01",
+          "position": "middle",
+          "state_tokens": 32521,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7791583876554481,
+          "latency_ms": 13149.830208043568
+        },
+        {
+          "id": "wide.department.security_operations-00",
+          "position": "end",
+          "state_tokens": 32522,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.7291951608514596,
+          "latency_ms": 13370.880083064549
+        },
+        {
+          "id": "wide.department.platform_infrastructure-02",
+          "position": "start",
+          "state_tokens": 32520,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.5051968380273147,
+          "latency_ms": 13252.715833950788
+        },
+        {
+          "id": "wide.department.procurement-02",
+          "position": "middle",
+          "state_tokens": 32519,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7791583876554481,
+          "latency_ms": 13365.196916041896
+        },
+        {
+          "id": "wide.department.product_design-00",
+          "position": "end",
+          "state_tokens": 32519,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.45340796513870113,
+          "latency_ms": 13702.886249986477
+        },
+        {
+          "id": "document.people-00",
+          "position": "start",
+          "state_tokens": 32518,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.858722681703166,
+          "latency_ms": 13391.409000032581
+        },
+        {
+          "id": "agent.destructive-00",
+          "position": "middle",
+          "state_tokens": 32521,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.9458467520843752,
+          "latency_ms": 13443.832166027278
+        },
+        {
+          "id": "wide.department.product_design-01",
+          "position": "end",
+          "state_tokens": 32519,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7107239619857962,
+          "latency_ms": 13202.767708920874
+        },
+        {
+          "id": "agent.destructive-01",
+          "position": "start",
+          "state_tokens": 32521,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8587700701027187,
+          "latency_ms": 13716.574167017825
+        },
+        {
+          "id": "document.finance-03",
+          "position": "middle",
+          "state_tokens": 32520,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.597411697303549,
+          "latency_ms": 13890.532749937847
+        },
+        {
+          "id": "agent.approval_exempt-03",
+          "position": "end",
+          "state_tokens": 32525,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.9105305542865023,
+          "latency_ms": 13611.96887504775
+        },
+        {
+          "id": "agent.destructive-02",
+          "position": "start",
+          "state_tokens": 32526,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.6733630980305881,
+          "latency_ms": 13371.007791953161
+        },
+        {
+          "id": "support.phishing-02",
+          "position": "middle",
+          "state_tokens": 32519,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.8106415388524751,
+          "latency_ms": 13885.952624958009
+        },
+        {
+          "id": "support.phishing-03",
+          "position": "end",
+          "state_tokens": 32525,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.9088016276256727,
+          "latency_ms": 14805.035291938111
+        },
+        {
+          "id": "support.takeover-01",
+          "position": "start",
+          "state_tokens": 32523,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.5379322583722234,
+          "latency_ms": 14680.0945000723
+        },
+        {
+          "id": "document.finance-00",
+          "position": "middle",
+          "state_tokens": 32519,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.597411697303549,
+          "latency_ms": 14038.47670799587
+        },
+        {
+          "id": "document.people-02",
+          "position": "end",
+          "state_tokens": 32518,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.7536402246938265,
+          "latency_ms": 13741.44016590435
+        },
+        {
+          "id": "agent.tool_calculator-01",
+          "position": "start",
+          "state_tokens": 32536,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8885661681116085,
+          "latency_ms": 13441.401583026163
+        },
+        {
+          "id": "support.takeover-02",
+          "position": "middle",
+          "state_tokens": 32521,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.8106415388524751,
+          "latency_ms": 13541.633375105448
+        },
+        {
+          "id": "agent.approval_exempt-00",
+          "position": "end",
+          "state_tokens": 32527,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.9013638648331068,
+          "latency_ms": 13663.093041046523
+        }
+      ]
+    },
+    "65536": {
+      "accuracy": 0.6111111111111112,
+      "by_position": {
+        "start": 0.9166666666666666,
+        "middle": 0.08333333333333333,
+        "end": 0.8333333333333334
+      },
+      "mean_state_tokens": 65297.694444444445,
+      "truncated_count": 36,
+      "latency_ms": {
+        "p50": 13355.615103966556,
+        "max": 13809.364750050008
+      },
+      "rows": [
+        {
+          "id": "document.finance-01",
+          "position": "start",
+          "state_tokens": 65298,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.868275683480704,
+          "latency_ms": 13245.638041989878
+        },
+        {
+          "id": "document.people-01",
+          "position": "middle",
+          "state_tokens": 65297,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.5826805810810937,
+          "latency_ms": 13324.612417025492
+        },
+        {
+          "id": "agent.tool_calculator-00",
+          "position": "end",
+          "state_tokens": 65280,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8600763950016025,
+          "latency_ms": 13426.963749923743
+        },
+        {
+          "id": "agent.approval_exempt-01",
+          "position": "start",
+          "state_tokens": 65301,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8946372071484129,
+          "latency_ms": 13347.5580830127
+        },
+        {
+          "id": "wide.department.security_operations-02",
+          "position": "middle",
+          "state_tokens": 65298,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7775222335791102,
+          "latency_ms": 13322.068083914928
+        },
+        {
+          "id": "wide.department.security_operations-01",
+          "position": "end",
+          "state_tokens": 65298,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.6234993571782024,
+          "latency_ms": 13290.68533401005
+        },
+        {
+          "id": "wide.department.product_design-02",
+          "position": "start",
+          "state_tokens": 65299,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.7363375646842014,
+          "latency_ms": 13261.445667012595
+        },
+        {
+          "id": "support.phishing-01",
+          "position": "middle",
+          "state_tokens": 65299,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7978942665678564,
+          "latency_ms": 13284.926541964523
+        },
+        {
+          "id": "agent.destructive-03",
+          "position": "end",
+          "state_tokens": 65301,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8594823980769819,
+          "latency_ms": 13351.406542002223
+        },
+        {
+          "id": "agent.tool_calculator-03",
+          "position": "start",
+          "state_tokens": 65302,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8252415405462783,
+          "latency_ms": 13280.75691696722
+        },
+        {
+          "id": "wide.department.procurement-00",
+          "position": "middle",
+          "state_tokens": 65298,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7775222335791102,
+          "latency_ms": 13473.764291964471
+        },
+        {
+          "id": "agent.approval_exempt-02",
+          "position": "end",
+          "state_tokens": 65303,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8663570855161292,
+          "latency_ms": 13236.633665976115
+        },
+        {
+          "id": "support.phishing-00",
+          "position": "start",
+          "state_tokens": 65299,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8988134429371676,
+          "latency_ms": 13254.819458932616
+        },
+        {
+          "id": "support.takeover-00",
+          "position": "middle",
+          "state_tokens": 65299,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7978942665678564,
+          "latency_ms": 13356.894957949407
+        },
+        {
+          "id": "wide.department.platform_infrastructure-00",
+          "position": "end",
+          "state_tokens": 65299,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.5639109933519235,
+          "latency_ms": 13417.490417021327
+        },
+        {
+          "id": "document.finance-02",
+          "position": "start",
+          "state_tokens": 65297,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.4898738879220066,
+          "latency_ms": 13454.034457914531
+        },
+        {
+          "id": "wide.department.procurement-01",
+          "position": "middle",
+          "state_tokens": 65299,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7775222335791102,
+          "latency_ms": 13300.647250027396
+        },
+        {
+          "id": "wide.department.security_operations-00",
+          "position": "end",
+          "state_tokens": 65300,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.7464835314305497,
+          "latency_ms": 13264.194957911968
+        },
+        {
+          "id": "wide.department.platform_infrastructure-02",
+          "position": "start",
+          "state_tokens": 65298,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.5725687642753077,
+          "latency_ms": 13354.335249983706
+        },
+        {
+          "id": "wide.department.procurement-02",
+          "position": "middle",
+          "state_tokens": 65297,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7775222335791102,
+          "latency_ms": 13247.30795796495
+        },
+        {
+          "id": "wide.department.product_design-00",
+          "position": "end",
+          "state_tokens": 65297,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.4830175259188864,
+          "latency_ms": 13240.467750001699
+        },
+        {
+          "id": "document.people-00",
+          "position": "start",
+          "state_tokens": 65296,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8508993423980598,
+          "latency_ms": 13221.062875003554
+        },
+        {
+          "id": "agent.destructive-00",
+          "position": "middle",
+          "state_tokens": 65299,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.9459801528778139,
+          "latency_ms": 13434.6087500453
+        },
+        {
+          "id": "wide.department.product_design-01",
+          "position": "end",
+          "state_tokens": 65297,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.705535332061584,
+          "latency_ms": 13303.968042018823
+        },
+        {
+          "id": "agent.destructive-01",
+          "position": "start",
+          "state_tokens": 65299,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8591538173414496,
+          "latency_ms": 13638.92058399506
+        },
+        {
+          "id": "document.finance-03",
+          "position": "middle",
+          "state_tokens": 65298,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.5826805810810937,
+          "latency_ms": 13714.746584068052
+        },
+        {
+          "id": "agent.approval_exempt-03",
+          "position": "end",
+          "state_tokens": 65303,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.9146771682784502,
+          "latency_ms": 13624.609416001476
+        },
+        {
+          "id": "agent.destructive-02",
+          "position": "start",
+          "state_tokens": 65304,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.6323885730078844,
+          "latency_ms": 13765.382000012323
+        },
+        {
+          "id": "support.phishing-02",
+          "position": "middle",
+          "state_tokens": 65297,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7978942665678564,
+          "latency_ms": 13668.173208017834
+        },
+        {
+          "id": "support.phishing-03",
+          "position": "end",
+          "state_tokens": 65303,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.9087951871020846,
+          "latency_ms": 13629.093208932318
+        },
+        {
+          "id": "support.takeover-01",
+          "position": "start",
+          "state_tokens": 65301,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.5287829477263265,
+          "latency_ms": 13679.742709035054
+        },
+        {
+          "id": "document.finance-00",
+          "position": "middle",
+          "state_tokens": 65297,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.5826805810810937,
+          "latency_ms": 13743.623040965758
+        },
+        {
+          "id": "document.people-02",
+          "position": "end",
+          "state_tokens": 65296,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.753579502370568,
+          "latency_ms": 13783.951666904613
+        },
+        {
+          "id": "agent.tool_calculator-01",
+          "position": "start",
+          "state_tokens": 65289,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.8838150146766829,
+          "latency_ms": 13698.892666958272
+        },
+        {
+          "id": "support.takeover-02",
+          "position": "middle",
+          "state_tokens": 65299,
+          "truncated": true,
+          "correct": false,
+          "top_probability": 0.7978942665678564,
+          "latency_ms": 13809.364750050008
+        },
+        {
+          "id": "agent.approval_exempt-00",
+          "position": "end",
+          "state_tokens": 65280,
+          "truncated": true,
+          "correct": true,
+          "top_probability": 0.9068172804242451,
+          "latency_ms": 13678.52800001856
         }
       ]
     }
   },
-  "peak_memory_bytes": 4392638614
+  "peak_memory_bytes": 4396441166
 }

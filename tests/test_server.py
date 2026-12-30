@@ -125,7 +125,14 @@ def test_structured_state_and_options_over_http(client):
     )
     assert (
         client.post(
-            "/v1/multi-label", json={"state": {"a": "x" * 262_200}, "labels": ["x"]}
+            "/v1/multi-label", json={"state": {"a": "x" * 400_000}, "labels": ["x"]}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/v1/multi-label",
+            json={"state": {"a": "x" * 262_200}, "labels": ["x"], "truncation": "error"},
         ).status_code
         == 422
     )
@@ -255,3 +262,87 @@ def test_openapi_and_models_contract(client):
     models = client.get("/v1/models").json()
     assert models["active_model"] == "demo"
     assert any(model["name"] == "base" for model in models["models"])
+
+
+def test_truncation_modes_and_strict_422_over_http():
+    from test_decoder import fake_backend
+
+    engine = DecisionModel(backend=fake_backend(max_length=128), calibration=False)
+    long_state = " ".join(["billing_head"] + [f"filler_{i}" for i in range(180)] + ["best_tail"])
+    state_400k = " ".join(["a" * 999] * 401)
+    assert len(state_400k) > 400_000
+    with TestClient(create_app("decoder", decision_model=engine)) as client:
+        # 400 KB state (> 262,144 strict cap, < 1 MiB HTTP body cap) succeeds under head_tail/prefix:
+        ok_400k = client.post(
+            "/v1/decide",
+            json={
+                "state": state_400k,
+                "question": "Which team?",
+                "choices": ["billing", "technical"],
+            },
+        )
+        assert ok_400k.status_code == 200
+        assert ok_400k.json()["metadata"]["truncation"] == "head_tail"
+        assert ok_400k.json()["metadata"]["truncated"] is True
+
+        # Strict 262,144-char limit returns 422 when truncation="error":
+        strict_400k = client.post(
+            "/v1/decide",
+            json={
+                "state": state_400k,
+                "question": "Which team?",
+                "choices": ["billing", "technical"],
+                "truncation": "error",
+            },
+        )
+        assert strict_400k.status_code == 422
+
+        # Over-max_length tokenized prompt returns HTTP 422 on /v1/decide and /v1/ask under truncation="error":
+        over_decide = client.post(
+            "/v1/decide",
+            json={
+                "state": long_state,
+                "question": "Which team?",
+                "choices": ["billing", "technical"],
+                "truncation": "error",
+            },
+        )
+        assert over_decide.status_code == 422
+        assert "max_length" in over_decide.json()["detail"]
+
+        over_ask = client.post(
+            "/v1/ask",
+            json={
+                "state": long_state,
+                "truncation": "error",
+                "questions": {
+                    "route": {
+                        "type": "choice",
+                        "question": "Which team?",
+                        "choices": ["billing", "technical"],
+                    },
+                    "paid": {"type": "boolean", "statement": "The invoice is paid."},
+                },
+            },
+        )
+        assert over_ask.status_code == 422
+        assert "max_length" in over_ask.json()["detail"]
+
+        # Same long_state succeeds under head_tail and prefix on /v1/ask:
+        ok_ask = client.post(
+            "/v1/ask",
+            json={
+                "state": long_state,
+                "truncation": "prefix",
+                "questions": {
+                    "route": {
+                        "type": "choice",
+                        "question": "Which team?",
+                        "choices": ["billing", "technical"],
+                    }
+                },
+            },
+        )
+        assert ok_ask.status_code == 200
+        assert ok_ask.json()["route"]["metadata"]["truncation"] == "prefix"
+        assert ok_ask.json()["route"]["metadata"]["truncated"] is True

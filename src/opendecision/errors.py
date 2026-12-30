@@ -1,6 +1,10 @@
 """Public, actionable runtime errors (never include user state)."""
 
 
+class InputTooLongError(ValueError):
+    """Input state or tokenized prompt exceeds the configured length limit."""
+
+
 class OpenDecisionError(Exception):
     """Base error for failures outside input validation."""
 

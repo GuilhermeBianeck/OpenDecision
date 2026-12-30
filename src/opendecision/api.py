@@ -14,6 +14,7 @@ from .errors import BackendError, CalibrationError
 from .images import validate_images
 from .schemas import (
     MAX_QUESTIONS_PER_STATE,
+    TRUNCATION_MODES,
     Answer,
     BooleanQuestion,
     BooleanResult,
@@ -31,9 +32,11 @@ from .schemas import (
     ScoreResult,
     StatementRequest,
     StateValue,
+    TruncationMode,
     WideDecisionRequest,
     evaluate_fallback,
     render_state,
+    validate_state,
 )
 from .systemone import SystemOneRequest, SystemOneResponse
 from .systemone import answer as answer_systemone
@@ -61,6 +64,7 @@ class DecisionModel:
         batch_size: int = 32,
         max_length: int | None = None,
         template: str = "default",
+        truncation: TruncationMode = "head_tail",
         **backend_options: object,
     ) -> None:
         """``max_length=None`` uses the model's context, capped at 2048 tokens.
@@ -71,6 +75,8 @@ class DecisionModel:
         from .registry import create_backend
         from .routing import recommend
 
+        if truncation not in TRUNCATION_MODES:
+            raise ValueError(f"truncation must be one of {TRUNCATION_MODES}, got {truncation!r}")
         if name is not None and task is not None:
             raise ValueError("Pass either name or task, not both")
         self.task = task
@@ -94,11 +100,13 @@ class DecisionModel:
                 batch_size=batch_size,
                 max_length=max_length,
                 template=template,
+                truncation=truncation,
                 **backend_options,
             )
         )
         self.initialization_ms = (time.perf_counter() - started) * 1000
         self.template = template
+        self.truncation: TruncationMode = truncation
         # The resolved limit is part of the calibration identity, so record what
         # the backend actually applies rather than the caller's None.
         self.max_length = (
@@ -141,6 +149,38 @@ class DecisionModel:
         """Actual checkpoint load time, available after the lazy backend has loaded."""
         return getattr(self.backend, "load_time_ms", None)
 
+    def _effective_truncation(self, mode: TruncationMode | None) -> TruncationMode:
+        resolved = self.truncation if mode is None else mode
+        if resolved not in TRUNCATION_MODES:
+            raise ValueError(f"truncation must be one of {TRUNCATION_MODES}, got {resolved!r}")
+        return resolved
+
+    def _bind_decision_request(self, request: DecisionRequest) -> DecisionRequest:
+        mode = self._effective_truncation(request.truncation)
+        if mode == "error":
+            validate_state(request.state, truncation="error")
+        if request.truncation == mode:
+            return request
+        copied = request.model_copy(update={"truncation": mode})
+        copied._is_score = request._is_score
+        return copied
+
+    def _bind_statement_request(self, request: StatementRequest) -> StatementRequest:
+        mode = self._effective_truncation(request.truncation)
+        if mode == "error":
+            validate_state(request.state, truncation="error")
+        if request.truncation == mode:
+            return request
+        copied = request.model_copy(update={"truncation": mode})
+        copied._noul_options = request._noul_options
+        return copied
+
+    def _truncated_flags(self, attr: str, expected: int) -> list[bool]:
+        flags = getattr(self.backend, attr, None)
+        if isinstance(flags, list) and len(flags) == expected:
+            return [bool(flag) for flag in flags]
+        return [False] * expected
+
     def choose(
         self,
         *,
@@ -152,6 +192,7 @@ class DecisionModel:
         idk_cutoff: float | None = None,
         include_raw_scores: bool = False,
         images: list[str] | None = None,
+        truncation: TruncationMode | None = None,
     ) -> DecisionResult:
         """Score choices; abstain below either optional probability or margin threshold."""
         request = DecisionRequest(
@@ -162,13 +203,17 @@ class DecisionModel:
             margin_threshold=margin_threshold,
             idk_cutoff=idk_cutoff,
             include_raw_scores=include_raw_scores,
+            truncation=truncation,
             images=images or [],
         )
         return self.choose_batch([request])[0]
 
     def choose_batch(self, requests: list[DecisionRequest]) -> list[DecisionResult]:
         """Score a request batch. Latency is shared batch wall time, not a percentile sample."""
-        validated = [DecisionRequest.model_validate(request) for request in requests]
+        validated = [
+            self._bind_decision_request(DecisionRequest.model_validate(request))
+            for request in requests
+        ]
         if not validated:
             return []
         if len(validated) > 1024:
@@ -181,10 +226,18 @@ class DecisionModel:
             inference_ms = (time.perf_counter() - inference_start) * 1000
             if len(rows) != len(validated):
                 raise BackendError("Backend returned the wrong number of score rows")
+            truncated_flags = self._truncated_flags("_last_truncated", len(validated))
             elapsed_ms = (time.perf_counter() - started) * 1000
             return [
-                self._result(request, row, elapsed_ms, inference_ms, len(validated))
-                for request, row in zip(validated, rows)
+                self._result(
+                    request,
+                    row,
+                    elapsed_ms,
+                    inference_ms,
+                    len(validated),
+                    extra_metadata={"truncated": was_truncated},
+                )
+                for request, row, was_truncated in zip(validated, rows, truncated_flags)
             ]
 
     def _build_decision(
@@ -227,12 +280,15 @@ class DecisionModel:
                 or (request.margin_threshold is not None and confidence < request.margin_threshold)
             )
             selected_choice = None if abstained else labels[top]
+        effective_truncation = self._effective_truncation(request.truncation)
         metadata = {
             "revision": self.backend.revision,
             "device": self.backend.device,
             "precision": self.backend.precision,
             "template": self.template,
             "max_length": self.max_length,
+            "truncation": effective_truncation,
+            "truncated": False,
             "calibrated": self.calibration is not None,
             "calibration_covers_choice_count": calibration_covers_choice_count,
             "calibration_temperature": calibration_temperature,
@@ -308,6 +364,7 @@ class DecisionModel:
         margin_threshold: float | None = None,
         idk_cutoff: float | None = None,
         include_raw_scores: bool = False,
+        truncation: TruncationMode | None = None,
     ) -> DecisionResult:
         """Choose among more candidates than one round can hold, by elimination.
 
@@ -324,6 +381,7 @@ class DecisionModel:
         which reached the end. When every candidate fits one round this is
         exactly ``choose``.
         """
+        mode = self._effective_truncation(truncation)
         request = WideDecisionRequest(
             state=state,
             question=question,
@@ -332,6 +390,7 @@ class DecisionModel:
             margin_threshold=margin_threshold,
             idk_cutoff=idk_cutoff,
             include_raw_scores=include_raw_scores,
+            truncation=mode,
         )
         limit = shortlist if shortlist is not None else self.max_choices
         if limit < 2:
@@ -351,7 +410,12 @@ class DecisionModel:
             batch_results = (
                 self.choose_batch(
                     [
-                        DecisionRequest(state=state, question=question, choices=groups[idx])
+                        DecisionRequest(
+                            state=state,
+                            question=question,
+                            choices=groups[idx],
+                            truncation=mode,
+                        )
                         for idx in multi_indexes
                     ]
                 )
@@ -396,6 +460,7 @@ class DecisionModel:
             margin_threshold=margin_threshold,
             idk_cutoff=idk_cutoff,
             include_raw_scores=include_raw_scores,
+            truncation=mode,
         )
         return final.model_copy(
             update={
@@ -425,6 +490,7 @@ class DecisionModel:
         abstain_threshold: float | None = None,
         margin_threshold: float | None = None,
         unsupported_threshold: float | None = None,
+        truncation: TruncationMode | None = None,
     ) -> BooleanResult:
         """Return an independent yes/no decision with yes probability.
 
@@ -440,12 +506,16 @@ class DecisionModel:
             abstain_threshold=abstain_threshold,
             margin_threshold=margin_threshold,
             unsupported_threshold=unsupported_threshold,
+            truncation=truncation,
         )
         return self.statement_batch([request])[0]
 
     def statement_batch(self, requests: list[StatementRequest]) -> list[BooleanResult]:
         """Score independent statements; each result is its own yes/no distribution."""
-        validated = [StatementRequest.model_validate(request) for request in requests]
+        validated = [
+            self._bind_statement_request(StatementRequest.model_validate(request))
+            for request in requests
+        ]
         if not validated:
             return []
         if len(validated) > 1024:
@@ -465,6 +535,7 @@ class DecisionModel:
                 inference_ms = (time.perf_counter() - inference_start) * 1000
                 if len(rows) != len(choice_requests):
                     raise BackendError("Backend returned the wrong number of score rows")
+                truncated_flags = self._truncated_flags("_last_truncated", len(choice_requests))
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 decisions = [
                     self._build_decision(
@@ -484,8 +555,9 @@ class DecisionModel:
                         elapsed_ms,
                         inference_ms,
                         len(choice_requests),
+                        extra_metadata={"truncated": was_truncated},
                     )
-                    for req, row in zip(choice_requests, rows)
+                    for req, row, was_truncated in zip(choice_requests, rows, truncated_flags)
                 ]
             return [self._boolean_result(result) for result in decisions]
         started = time.perf_counter()
@@ -495,10 +567,18 @@ class DecisionModel:
             inference_ms = (time.perf_counter() - inference_start) * 1000
             if len(rows) != len(validated):
                 raise BackendError("Backend returned the wrong number of statement rows")
+            truncated_flags = self._truncated_flags("_last_statement_truncated", len(validated))
             elapsed_ms = (time.perf_counter() - started) * 1000
             return [
-                self._statement_result(request, row, elapsed_ms, inference_ms, len(validated))
-                for request, row in zip(validated, rows)
+                self._statement_result(
+                    request,
+                    row,
+                    elapsed_ms,
+                    inference_ms,
+                    len(validated),
+                    truncated=was_truncated,
+                )
+                for request, row, was_truncated in zip(validated, rows, truncated_flags)
             ]
 
     @staticmethod
@@ -509,6 +589,7 @@ class DecisionModel:
             choices=["yes", "no"],
             abstain_threshold=request.abstain_threshold,
             margin_threshold=request.margin_threshold,
+            truncation=request.truncation,
             images=request.images,
         )
 
@@ -519,6 +600,8 @@ class DecisionModel:
         elapsed_ms: float,
         inference_ms: float,
         batch_count: int,
+        *,
+        truncated: bool = False,
     ) -> BooleanResult:
         if len(logits) != 3 or not all(math.isfinite(value) for value in logits):
             raise BackendError("Statement backends must return three finite logits")
@@ -545,6 +628,7 @@ class DecisionModel:
                 "unsupported": unsupported,
                 "unsupported_definition": "p(neutral) over entailment, neutral, contradiction",
                 "unsupported_threshold": request.unsupported_threshold,
+                "truncated": truncated,
             },
         )
         return BooleanResult(
@@ -575,6 +659,7 @@ class DecisionModel:
         idk_cutoff: float | None = None,
         include_raw_scores: bool = False,
         images: list[str] | None = None,
+        truncation: TruncationMode | None = None,
     ) -> RankingResult:
         """Rank candidates. A full ordering is returned even if the winner is abstained."""
         result = self.choose(
@@ -586,6 +671,7 @@ class DecisionModel:
             idk_cutoff=idk_cutoff,
             include_raw_scores=include_raw_scores,
             images=images,
+            truncation=truncation,
         )
         ranking = [
             RankedChoice(
@@ -608,6 +694,7 @@ class DecisionModel:
         abstain_threshold: float | None = None,
         margin_threshold: float | None = None,
         include_raw_scores: bool = False,
+        truncation: TruncationMode | None = None,
     ) -> ScoreResult:
         """Rate the state on ordered levels; the score is the expected level index."""
         request = ScoreRequest(
@@ -617,6 +704,7 @@ class DecisionModel:
             abstain_threshold=abstain_threshold,
             margin_threshold=margin_threshold,
             include_raw_scores=include_raw_scores,
+            truncation=truncation,
         )
         return self.score_batch([request])[0]
 
@@ -629,6 +717,9 @@ class DecisionModel:
             raise ValueError("at most 1024 requests per batch")
         decision_requests: list[DecisionRequest] = []
         for request in validated:
+            mode = self._effective_truncation(request.truncation)
+            if mode == "error":
+                validate_state(request.state, truncation="error")
             item = DecisionRequest(
                 state=request.state,
                 question=request.question,
@@ -636,6 +727,7 @@ class DecisionModel:
                 abstain_threshold=request.abstain_threshold,
                 margin_threshold=request.margin_threshold,
                 include_raw_scores=request.include_raw_scores,
+                truncation=mode,
             )
             item._is_score = True
             decision_requests.append(item)
@@ -646,6 +738,7 @@ class DecisionModel:
             inference_ms = (time.perf_counter() - inference_start) * 1000
             if len(rows) != len(validated):
                 raise BackendError("Backend returned the wrong number of score rows")
+            truncated_flags = self._truncated_flags("_last_truncated", len(validated))
             elapsed_ms = (time.perf_counter() - started) * 1000
             return [
                 self._score_result(
@@ -655,8 +748,11 @@ class DecisionModel:
                     inference_ms,
                     len(validated),
                     decision_request=decision_request,
+                    truncated=was_truncated,
                 )
-                for request, decision_request, row in zip(validated, decision_requests, rows)
+                for request, decision_request, row, was_truncated in zip(
+                    validated, decision_requests, rows, truncated_flags
+                )
             ]
 
     def _score_result(
@@ -668,6 +764,7 @@ class DecisionModel:
         batch_count: int,
         *,
         decision_request: DecisionRequest | None = None,
+        truncated: bool = False,
     ) -> ScoreResult:
         req = decision_request or DecisionRequest(
             state=request.state,
@@ -676,6 +773,7 @@ class DecisionModel:
             abstain_threshold=request.abstain_threshold,
             margin_threshold=request.margin_threshold,
             include_raw_scores=request.include_raw_scores,
+            truncation=self._effective_truncation(request.truncation),
         )
         if len(scores) != len(req.labels) or not all(math.isfinite(s) for s in scores):
             raise BackendError("Backend must return exactly one finite score per choice")
@@ -689,6 +787,7 @@ class DecisionModel:
             elapsed_ms,
             inference_ms,
             batch_count,
+            extra_metadata={"truncated": truncated},
         )
         return self._score_from_decision(request, decision)
 
@@ -715,6 +814,7 @@ class DecisionModel:
         abstain_threshold: float | None = None,
         margin_threshold: float | None = None,
         unsupported_threshold: float | None = None,
+        truncation: TruncationMode | None = None,
     ) -> dict[str, BooleanResult]:
         """Evaluate each label as its own statement, never a shared softmax."""
         if not labels or len(labels) > MAX_QUESTIONS_PER_STATE or len(set(labels)) != len(labels):
@@ -726,6 +826,7 @@ class DecisionModel:
                 abstain_threshold=abstain_threshold,
                 margin_threshold=margin_threshold,
                 unsupported_threshold=unsupported_threshold,
+                truncation=truncation,
             )
             for label in labels
         ]
@@ -778,6 +879,7 @@ class DecisionModel:
         state: StateValue,
         questions: dict[str, Question | dict[str, Any]],
         images: list[str] | None = None,
+        truncation: TruncationMode | None = None,
     ) -> dict[str, Answer]:
         """Answer independent typed questions about one state, keyed by your ids.
 
@@ -785,7 +887,13 @@ class DecisionModel:
         questions in one statement batch. Answers come back under the same ids,
         in request order, each with its own thresholds applied.
         """
-        request = QuestionsRequest(state=state, questions=questions, images=images or [])
+        mode = self._effective_truncation(truncation)
+        request = QuestionsRequest(
+            state=state,
+            questions=questions,
+            truncation=mode,
+            images=images or [],
+        )
         decisions: list[tuple[str, DecisionRequest]] = []
         statements: list[tuple[str, StatementRequest]] = []
         scores: dict[str, ScoreRequest] = {}
@@ -797,6 +905,7 @@ class DecisionModel:
                     abstain_threshold=spec.abstain_threshold,
                     margin_threshold=spec.margin_threshold,
                     unsupported_threshold=spec.unsupported_threshold,
+                    truncation=mode,
                     images=request.images,
                 )
                 statement_request._noul_options = spec._noul_options
@@ -811,6 +920,7 @@ class DecisionModel:
                 margin_threshold=spec.margin_threshold,
                 idk_cutoff=None if isinstance(spec, ScoreQuestion) else spec.idk_cutoff,
                 include_raw_scores=spec.include_raw_scores,
+                truncation=mode,
                 images=request.images,
             )
             if isinstance(spec, ScoreQuestion):
@@ -824,6 +934,7 @@ class DecisionModel:
                     abstain_threshold=spec.abstain_threshold,
                     margin_threshold=spec.margin_threshold,
                     include_raw_scores=spec.include_raw_scores,
+                    truncation=mode,
                 )
         decision_batch = [r for _, r in decisions]
         statement_batch = [r for _, r in statements]
@@ -848,10 +959,13 @@ class DecisionModel:
                 inference_ms = (time.perf_counter() - inference_start) * 1000
                 if len(rows) != len(combined):
                     raise BackendError("Backend returned the wrong number of score rows")
+                truncated_flags = self._truncated_flags("_last_truncated", len(combined))
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 d_rows = rows[: len(decision_batch)]
                 s_rows = rows[len(decision_batch) :]
-                for (key, decision_req), row in zip(decisions, d_rows):
+                d_trunc = truncated_flags[: len(decision_batch)]
+                s_trunc = truncated_flags[len(decision_batch) :]
+                for (key, decision_req), row, was_truncated in zip(decisions, d_rows, d_trunc):
                     if key in scores:
                         answers[key] = self._score_result(
                             scores[key],
@@ -860,6 +974,7 @@ class DecisionModel:
                             inference_ms,
                             total_count,
                             decision_request=decision_req,
+                            truncated=was_truncated,
                         )
                     else:
                         answers[key] = self._result(
@@ -868,8 +983,11 @@ class DecisionModel:
                             elapsed_ms,
                             inference_ms,
                             total_count,
+                            extra_metadata={"truncated": was_truncated},
                         )
-                for (key, _), choice_req, row in zip(statements, choice_statements, s_rows):
+                for (key, _), choice_req, row, was_truncated in zip(
+                    statements, choice_statements, s_rows, s_trunc
+                ):
                     dec = self._build_decision(
                         choice_req,
                         row,
@@ -887,6 +1005,7 @@ class DecisionModel:
                         elapsed_ms,
                         inference_ms,
                         total_count,
+                        extra_metadata={"truncated": was_truncated},
                     )
                     answers[key] = self._boolean_result(dec)
             return {key: answers[key] for key in request.questions}
@@ -896,16 +1015,28 @@ class DecisionModel:
             inference_start = time.perf_counter()
             if hasattr(self.backend, "score_mixed"):
                 d_rows, s_rows = self.backend.score_mixed(decision_batch, statement_batch)
+                d_trunc = self._truncated_flags("_last_truncated", len(decision_batch))
+                s_trunc = self._truncated_flags("_last_statement_truncated", len(statement_batch))
             else:
-                d_rows = self.backend.score_batch(decision_batch) if decision_batch else []
-                s_rows = self.backend.score_statements(statement_batch) if statement_batch else []
+                if decision_batch:
+                    d_rows = self.backend.score_batch(decision_batch)
+                    d_trunc = self._truncated_flags("_last_truncated", len(decision_batch))
+                else:
+                    d_rows, d_trunc = [], []
+                if statement_batch:
+                    s_rows = self.backend.score_statements(statement_batch)
+                    s_trunc = self._truncated_flags(
+                        "_last_statement_truncated", len(statement_batch)
+                    )
+                else:
+                    s_rows, s_trunc = [], []
             inference_ms = (time.perf_counter() - inference_start) * 1000
             if len(d_rows) != len(decision_batch):
                 raise BackendError("Backend returned the wrong number of score rows")
             if len(s_rows) != len(statement_batch):
                 raise BackendError("Backend returned the wrong number of statement rows")
             elapsed_ms = (time.perf_counter() - started) * 1000
-            for (key, decision_req), row in zip(decisions, d_rows):
+            for (key, decision_req), row, was_truncated in zip(decisions, d_rows, d_trunc):
                 if key in scores:
                     answers[key] = self._score_result(
                         scores[key],
@@ -914,6 +1045,7 @@ class DecisionModel:
                         inference_ms,
                         total_count,
                         decision_request=decision_req,
+                        truncated=was_truncated,
                     )
                 else:
                     answers[key] = self._result(
@@ -922,14 +1054,16 @@ class DecisionModel:
                         elapsed_ms,
                         inference_ms,
                         total_count,
+                        extra_metadata={"truncated": was_truncated},
                     )
-            for (key, stmt_req), row in zip(statements, s_rows):
+            for (key, stmt_req), row, was_truncated in zip(statements, s_rows, s_trunc):
                 answers[key] = self._statement_result(
                     stmt_req,
                     row,
                     elapsed_ms,
                     inference_ms,
                     total_count,
+                    truncated=was_truncated,
                 )
         return {key: answers[key] for key in request.questions}
 
@@ -950,6 +1084,7 @@ class DecisionModel:
         abstain_threshold: float | None = None,
         margin_threshold: float | None = None,
         idk_cutoff: float | None = None,
+        truncation: TruncationMode | None = None,
     ) -> dict[str, DecisionResult]:
         """Batch independent choice questions over a shared state, keyed by question text.
 
@@ -960,6 +1095,7 @@ class DecisionModel:
             raise ValueError(f"provide 1–{MAX_QUESTIONS_PER_STATE} questions")
         answers = self.ask(
             state=state,
+            truncation=truncation,
             questions={
                 question: ChoiceQuestion(
                     question=question,

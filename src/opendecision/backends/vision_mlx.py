@@ -21,14 +21,21 @@ from typing import Any
 from opendecision.backends.catalog import MODEL_SPECS
 from opendecision.backends.decision_mlx import NO_UNKNOWN, DecisionMLXBackend
 from opendecision.backends.decoder import (
+    MIN_STATE_TOKENS,
     aggregate_group_logprobs,
     build_label_readout,
     decision_statement_spec,
 )
 from opendecision.backends.escaping import escape_control_tokens
-from opendecision.errors import BackendError
+from opendecision.backends.truncation import (
+    resolve_truncation_mode,
+    slice_state_text,
+    validate_truncation_mode,
+)
+from opendecision.errors import BackendError, InputTooLongError
 from opendecision.images import decode_data_uri
 from opendecision.memory import MLX_CACHE_LIMIT_BYTES, check_memory
+from opendecision.schemas import HEAD_TAIL_MARKER, TruncationMode
 
 MAX_IMAGE_PIXELS = 1 << 20
 
@@ -116,27 +123,111 @@ class VisionDecisionBackend(DecisionMLXBackend):
         tokenizer = self._tokenizer if self._tokenizer is not None else self._processor
         return escape_control_tokens(tokenizer, text)
 
-    def _score(self, state: str, question: str, images: list[str], count: int) -> list[float]:
-        mx = self._mx
-        text = self._render_prompt(self._escape(state), self._escape(question), len(images))
-        if len(self._encode(text)) > self.max_length:
+    def _fit_vision_text(
+        self,
+        safe_state: str,
+        safe_question: str,
+        n_images: int,
+        limit: int,
+        mode: TruncationMode,
+    ) -> tuple[str, bool]:
+        full_text = self._render_prompt(safe_state, safe_question, n_images)
+        full_len = len(self._encode(full_text))
+        if full_len <= limit:
+            return full_text, False
+        if mode == "error":
+            raise InputTooLongError(
+                f"Prompt requires {full_len} tokens before image expansion, exceeding "
+                f"max_length={self.max_length} with truncation='error'."
+            )
+        state_ids = self._encode(safe_state)
+        minimum = min(MIN_STATE_TOKENS, len(state_ids))
+        empty_len = len(self._encode(self._render_prompt("", safe_question, n_images)))
+        avail = limit - empty_len
+        if avail < minimum or not state_ids:
             raise BackendError(
                 f"Prompt exceeds max_length {self.max_length} before image tokens; "
                 "shorten the state or raise max_length."
             )
+        if mode == "head_tail":
+            marker_overhead = max(1, len(self._encode(HEAD_TAIL_MARKER)))
+            keep = min(len(state_ids) - 1, max(2, avail - marker_overhead))
+            min_keep = max(2, minimum - marker_overhead) if len(state_ids) >= 2 else minimum
+        else:
+            keep = min(len(state_ids) - 1, avail)
+            min_keep = minimum
+        while keep >= min_keep:
+            shortened = slice_state_text(self._tokenizer, state_ids, keep, mode, self._escape)
+            candidate = self._render_prompt(shortened, safe_question, n_images)
+            overflow = len(self._encode(candidate)) - limit
+            if overflow <= 0:
+                return candidate, True
+            keep -= max(1, overflow)
+        raise BackendError(
+            f"Prompt exceeds max_length {self.max_length} before image tokens; "
+            "shorten the state or raise max_length."
+        )
+
+    def _score(
+        self,
+        state: str,
+        question: str,
+        images: list[str],
+        count: int,
+        *,
+        truncation: TruncationMode | None = None,
+    ) -> list[float]:
+        mx = self._mx
+        mode = (
+            validate_truncation_mode(truncation)
+            if truncation is not None
+            else (self._active_truncation or self.truncation)
+        )
+        safe_state = self._escape(state)
+        safe_question = self._escape(question)
+        n_images = len(images)
+        text, was_truncated = self._fit_vision_text(
+            safe_state, safe_question, n_images, self.max_length, mode
+        )
+        pil_images = [_pil(uri) for uri in images] or None
         inputs = self._prepare(
             self._processor,
-            images=[_pil(uri) for uri in images] or None,
+            images=pil_images,
             prompts=[text],
             image_token_index=self._model.config.image_token_index,
         )
         expanded_tokens = int(inputs["input_ids"].shape[-1])
         if expanded_tokens > self.max_length:
-            raise BackendError(
-                f"Prompt with images expanded to {expanded_tokens} tokens, exceeding "
-                f"max_length={self.max_length}; shorten the state, remove images, or raise "
-                "max_length."
-            )
+            if mode == "error":
+                raise InputTooLongError(
+                    f"Prompt with images expanded to {expanded_tokens} tokens, exceeding "
+                    f"max_length={self.max_length} with truncation='error'."
+                )
+            image_delta = max(0, expanded_tokens - len(self._encode(text)))
+            state_ids = self._encode(safe_state)
+            minimum = min(MIN_STATE_TOKENS, len(state_ids))
+            empty_len = len(self._encode(self._render_prompt("", safe_question, n_images)))
+            target_limit = self.max_length - image_delta
+            if len(state_ids) > minimum and target_limit - empty_len >= minimum:
+                text, was_truncated = self._fit_vision_text(
+                    safe_state, safe_question, n_images, target_limit, mode
+                )
+                inputs = self._prepare(
+                    self._processor,
+                    images=pil_images,
+                    prompts=[text],
+                    image_token_index=self._model.config.image_token_index,
+                )
+                expanded_tokens = int(inputs["input_ids"].shape[-1])
+            if expanded_tokens > self.max_length:
+                raise BackendError(
+                    f"Prompt with images expanded to {expanded_tokens} tokens, exceeding "
+                    f"max_length={self.max_length}; shorten the state, remove images, or raise "
+                    "max_length."
+                )
+        if was_truncated:
+            self._truncated_states += 1
+        self._group_truncated = was_truncated
         extra = {k: v for k, v in inputs.items() if k not in ("input_ids", "attention_mask")}
         output = self._model(
             inputs["input_ids"],
@@ -156,44 +247,63 @@ class VisionDecisionBackend(DecisionMLXBackend):
             return []
         with self._lock:
             self.load()
+            self._truncated_states = 0
+            self._last_truncated = []
             for r in requests:
                 if len(r.choices) > self.max_options:
                     raise BackendError(
                         f"{self.name} scores at most {self.max_options} options per question; "
                         f"got {len(r.choices)}."
                     )
-            return self._guard(
-                lambda: [
-                    self._score(
-                        self._escape(self._request_state_text(r)),
-                        self._question_text(
-                            self._escape(r.question),
-                            [self._escape(c) for c in self._candidates(r)],
-                        ),
-                        r.images,
-                        len(r.choices),
+
+            def _run() -> list[list[float]]:
+                out: list[list[float]] = []
+                for r in requests:
+                    out.append(
+                        self._score(
+                            self._escape(self._request_state_text(r)),
+                            self._question_text(
+                                self._escape(r.question),
+                                [self._escape(c) for c in self._candidates(r)],
+                            ),
+                            r.images,
+                            len(r.choices),
+                            truncation=resolve_truncation_mode(r, self.truncation),
+                        )
                     )
-                    for r in requests
-                ]
-            )
+                    self._last_truncated.append(self._group_truncated)
+                return out
+
+            rows = self._guard(_run)
+            self._warn_truncation("question and options")
+            return rows
 
     def score_statements(self, requests: list[Any]) -> list[list[float]]:
         if not requests:
             return []
         with self._lock:
             self.load()
+            self._truncated_states = 0
+            self._last_statement_truncated = []
             specs = [decision_statement_spec(r, self.prompt_format, self._escape) for r in requests]
-            rows = self._guard(
-                lambda: [
-                    self._score(
-                        self._escape(self._request_state_text(r)),
-                        self._question_text(safe_q, safe_opts),
-                        r.images,
-                        len(safe_opts),
+
+            def _run() -> list[list[float]]:
+                out: list[list[float]] = []
+                for r, (safe_q, safe_opts, _) in zip(requests, specs):
+                    out.append(
+                        self._score(
+                            self._escape(self._request_state_text(r)),
+                            self._question_text(safe_q, safe_opts),
+                            r.images,
+                            len(safe_opts),
+                            truncation=resolve_truncation_mode(r, self.truncation),
+                        )
                     )
-                    for r, (safe_q, safe_opts, _) in zip(requests, specs)
-                ]
-            )
+                    self._last_statement_truncated.append(self._group_truncated)
+                return out
+
+            rows = self._guard(_run)
+            self._warn_truncation("statements")
             return [
                 [row[0], NO_UNKNOWN, row[1]] if true_first else [row[1], NO_UNKNOWN, row[0]]
                 for row, (_, _, true_first) in zip(rows, specs)

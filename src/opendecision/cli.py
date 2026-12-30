@@ -53,6 +53,12 @@ def _model_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--template", default="default", choices=("default", "short"))
     parser.add_argument(
+        "--truncation",
+        default="head_tail",
+        choices=("head_tail", "prefix", "error"),
+        help="Long-state policy when input exceeds max_length (default: head_tail)",
+    )
+    parser.add_argument(
         "--order-averaging",
         type=int,
         default=1,
@@ -291,6 +297,7 @@ def _load_model(args: argparse.Namespace, *, name: str | None = None):
         **extra,
         max_length=args.max_length,
         template=args.template,
+        truncation=getattr(args, "truncation", "head_tail"),
         precision=args.precision,
     )
 
@@ -985,6 +992,7 @@ def run(args: argparse.Namespace) -> Any:
             batch_size=args.batch_size,
             max_length=args.max_length,
             template=args.template,
+            truncation=args.truncation,
             precision=args.precision,
             order_averaging=args.order_averaging,
         )

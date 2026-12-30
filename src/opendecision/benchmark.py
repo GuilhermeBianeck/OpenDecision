@@ -342,7 +342,9 @@ def _row(case: BenchmarkCase, result: Any) -> dict[str, Any]:
     # Per-row metadata keeps only what can differ between rows of one report.
     row["metadata"] = {k: v for k, v in metadata.items() if k not in STATIC_METADATA_KEYS}
     row["state_truncated"] = bool(
-        details.get("truncated_candidates") or details.get("truncated_states")
+        metadata.get("truncated")
+        or details.get("truncated_candidates")
+        or details.get("truncated_states")
     )
     if case.kind == "boolean":
         row.update(

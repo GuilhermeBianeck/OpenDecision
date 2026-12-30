@@ -10,8 +10,14 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from opendecision.backends.catalog import MODEL_SPECS
 from opendecision.backends.escaping import escape_control_tokens
-from opendecision.errors import BackendError
+from opendecision.backends.truncation import (
+    resolve_truncation_mode,
+    slice_state_text,
+    validate_truncation_mode,
+)
+from opendecision.errors import BackendError, InputTooLongError
 from opendecision.memory import check_memory
+from opendecision.schemas import HEAD_TAIL_MARKER, TruncationMode
 
 if TYPE_CHECKING:
     from opendecision.schemas import DecisionRequest, StatementRequest
@@ -92,8 +98,10 @@ class TransformersBackend:
         template: str = "default",
         precision: str | None = None,
         model_path: str | None = None,
+        truncation: TruncationMode = "head_tail",
     ) -> None:
         """``precision=None`` resolves with the device: bfloat16 on a GPU, float32 on CPU."""
+        self.truncation: TruncationMode = validate_truncation_mode(truncation)
         if max_length is None:
             max_length = default_max_length(context_limit)
         if batch_size < 1 or max_length < 16:
@@ -130,6 +138,9 @@ class TransformersBackend:
         self._contradiction_index: int | None = None
         self._lock = threading.RLock()
         self._truncated_candidates = 0
+        self._item_truncated = False
+        self._last_truncated: list[bool] = []
+        self._last_statement_truncated: list[bool] = []
         self.load_time_ms: float | None = None
 
     @property
@@ -150,7 +161,8 @@ class TransformersBackend:
             "load_time_ms": self.load_time_ms,
             "model_file_size_bytes": self._model_file_size_bytes,
             "truncated_candidates": self._truncated_candidates,
-            "truncation": "state-prefix-only; full question and choice preserved",
+            "truncation": f"state-{self.truncation}; full question and choice preserved",
+            "truncation_mode": self.truncation,
         }
 
     def load(self) -> None:
@@ -273,41 +285,84 @@ class TransformersBackend:
             )["input_ids"]
         )
 
-    def _fit_candidate(self, state: str, question: str, choice: str) -> tuple[str, str | None]:
+    def _fit_candidate(
+        self,
+        state: str,
+        question: str,
+        choice: str,
+        *,
+        truncation: TruncationMode | None = None,
+    ) -> tuple[str, str | None]:
         return self._fit(
-            state, lambda s: self._serialize(s, question, choice), what="Question and choice"
+            state,
+            lambda s: self._serialize(s, question, choice),
+            what="Question and choice",
+            truncation=truncation,
         )
 
-    def _fit_statement(self, state: str, statement: str) -> tuple[str, str | None]:
+    def _fit_statement(
+        self,
+        state: str,
+        statement: str,
+        *,
+        truncation: TruncationMode | None = None,
+    ) -> tuple[str, str | None]:
         # A statement is the hypothesis itself; no template wraps it.
         safe_statement = self._escape(statement)
-        return self._fit(state, lambda s: (self._escape(s), safe_statement), what="Statement")
+        return self._fit(
+            state,
+            lambda s: (self._escape(s), safe_statement),
+            what="Statement",
+            truncation=truncation,
+        )
 
     def _fit(
-        self, state: str, build: Callable[[str], tuple[str, str | None]], *, what: str
+        self,
+        state: str,
+        build: Callable[[str], tuple[str, str | None]],
+        *,
+        what: str,
+        truncation: TruncationMode | None = None,
     ) -> tuple[str, str | None]:
         """Truncate only state, reserving at least 32 state tokens where possible."""
+        mode = validate_truncation_mode(truncation) if truncation is not None else self.truncation
         state = self._escape(state)
         pair = build(state)
-        if self._token_length(pair) <= self.max_length:
+        full_length = self._token_length(pair)
+        if full_length <= self.max_length:
+            self._item_truncated = False
             return pair
+        if mode == "error":
+            raise InputTooLongError(
+                f"Prompt requires {full_length} tokens, exceeding "
+                f"max_length={self.max_length} with truncation='error'."
+            )
         state_ids = self._tokenizer.encode(state, add_special_tokens=False)
         required = self._token_length(build(""))
         minimum_state = min(32, len(state_ids))
-        if required + minimum_state > self.max_length:
+        if required + minimum_state > self.max_length or not state_ids:
             raise BackendError(
                 f"{what} are too long for max_length while preserving state. "
                 "Shorten them or raise max_length within the model's context limit."
             )
-        budget = min(len(state_ids), self.max_length - required)
-        while budget >= minimum_state:
-            shortened = self._tokenizer.decode(
-                state_ids[:budget], skip_special_tokens=False, clean_up_tokenization_spaces=False
+        avail = self.max_length - required
+        if mode == "head_tail":
+            marker_ids = self._tokenizer.encode(HEAD_TAIL_MARKER, add_special_tokens=False)
+            marker_overhead = max(1, len(marker_ids))
+            budget = min(len(state_ids) - 1, max(2, avail - marker_overhead))
+            min_budget = (
+                max(2, minimum_state - marker_overhead) if len(state_ids) >= 2 else minimum_state
             )
+        else:
+            budget = min(len(state_ids), avail)
+            min_budget = minimum_state
+        while budget >= min_budget:
+            shortened = slice_state_text(self._tokenizer, state_ids, budget, mode, self._escape)
             pair = build(shortened)
             length = self._token_length(pair)
             if length <= self.max_length:
                 self._truncated_candidates += 1
+                self._item_truncated = True
                 return pair
             budget -= max(1, length - self.max_length)
         raise BackendError(
@@ -359,7 +414,7 @@ class TransformersBackend:
             ):
                 raise BackendError("Backend returned missing or non-finite candidate scores.")
             return rows
-        except BackendError:
+        except (BackendError, InputTooLongError):
             raise
         except Exception as exc:
             raise BackendError(
@@ -373,13 +428,20 @@ class TransformersBackend:
         with self._lock:
             self.load()
             self._truncated_candidates = 0
+            self._last_truncated = []
             pairs = []
             for request in requests:
                 state_text = request.state_text  # rendered once per request
-                pairs.extend(
-                    self._fit_candidate(state_text, request.question, candidate)
-                    for candidate in request.candidate_texts
-                )
+                mode = resolve_truncation_mode(request, self.truncation)
+                req_truncated = False
+                for candidate in request.candidate_texts:
+                    pairs.append(
+                        self._fit_candidate(
+                            state_text, request.question, candidate, truncation=mode
+                        )
+                    )
+                    req_truncated = req_truncated or self._item_truncated
+                self._last_truncated.append(req_truncated)
             column = self._entailment_index if self.family == "nli" else 0
             scores = [row[0] for row in self._infer(pairs, [column], "question and choices")]
             grouped: list[list[float]] = []
@@ -405,6 +467,16 @@ class TransformersBackend:
                     "with entailment, neutral, and contradiction labels."
                 )
             self._truncated_candidates = 0
-            pairs = [self._fit_statement(r.state_text, r.statement) for r in requests]
+            self._last_statement_truncated = []
+            pairs = []
+            for r in requests:
+                pairs.append(
+                    self._fit_statement(
+                        r.state_text,
+                        r.statement,
+                        truncation=resolve_truncation_mode(r, self.truncation),
+                    )
+                )
+                self._last_statement_truncated.append(self._item_truncated)
             columns = [self._entailment_index, self._neutral_index, self._contradiction_index]
             return self._infer(pairs, columns, "statements")

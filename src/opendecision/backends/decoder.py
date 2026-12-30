@@ -29,8 +29,14 @@ from opendecision.backends.transformers import (
     default_precision,
     select_device,
 )
-from opendecision.errors import BackendError
+from opendecision.backends.truncation import (
+    resolve_truncation_mode,
+    slice_state_text,
+    validate_truncation_mode,
+)
+from opendecision.errors import BackendError, InputTooLongError
 from opendecision.memory import check_memory
+from opendecision.schemas import HEAD_TAIL_MARKER, TruncationMode
 
 if TYPE_CHECKING:
     from opendecision.schemas import DecisionRequest, StatementRequest
@@ -733,8 +739,10 @@ class DecoderBackend:
         label_prefix: str | None = None,
         two_way: bool = False,
         prompt_format: str | None = None,
+        truncation: TruncationMode = "head_tail",
     ) -> None:
         """``precision=None`` resolves with the device: bfloat16 on a GPU, float32 on CPU."""
+        self.truncation: TruncationMode = validate_truncation_mode(truncation)
         if not isinstance(two_way, bool):
             raise BackendError("two_way must be a boolean.")
         if prompt_format is not None and prompt_format not in DECISION_PROMPT_FORMATS:
@@ -784,9 +792,13 @@ class DecoderBackend:
         self._letter_ids: list[int] = []
         self._readout: LabelReadout | None = None
         self._active_counts: list[int] | None = None
+        self._active_truncation: TruncationMode | None = None
+        self._group_truncated: bool = False
         self._share_prefix: bool = False
         self._lock = threading.RLock()
         self._truncated_states = 0
+        self._last_truncated: list[bool] = []
+        self._last_statement_truncated: list[bool] = []
         self.load_time_ms: float | None = None
         self.two_way_probe_ms: float | None = None
 
@@ -815,7 +827,8 @@ class DecoderBackend:
             "load_time_ms": self.load_time_ms,
             "model_file_size_bytes": self._model_file_size_bytes,
             "truncated_states": self._truncated_states,
-            "truncation": "state-prefix-only; full question and options preserved",
+            "truncation": f"state-{self.truncation}; full question and options preserved",
+            "truncation_mode": self.truncation,
         }
         if self.prompt_format is not None:
             meta["prompt_format"] = self.prompt_format
@@ -1066,26 +1079,51 @@ class DecoderBackend:
                 except ValueError:
                     cache.crop(-len(suffix_ids))
 
-    def _fit_prefix(self, state_text: str, budget: int) -> list[int]:
+    def _fit_prefix(
+        self,
+        state_text: str,
+        budget: int,
+        *,
+        truncation: TruncationMode | None = None,
+    ) -> list[int]:
         """Token ids of the prefix, truncating only the state to fit ``budget`` tokens."""
+        mode = (
+            validate_truncation_mode(truncation)
+            if truncation is not None
+            else (self._active_truncation or self.truncation)
+        )
         safe_state = self._escape(state_text)
         prefix_ids = self._encode(self._prefix_text(safe_state))
         if len(prefix_ids) <= budget:
+            self._group_truncated = False
             return prefix_ids
+        if mode == "error":
+            raise InputTooLongError(
+                f"Prompt exceeds max_length={self.max_length} with truncation='error' "
+                f"(prefix requires {len(prefix_ids)} tokens, available budget is {budget})."
+            )
         overhead = len(self._encode(self._prefix_text("")))
         state_ids = self._encode(safe_state)
         minimum = min(MIN_STATE_TOKENS, len(state_ids))
-        keep = budget - overhead
-        if keep < minimum:
+        avail = budget - overhead
+        if avail < minimum or not state_ids:
             raise BackendError(
                 "Question and options are too long for max_length while preserving state. "
                 "Shorten them or raise max_length within the model's context limit."
             )
-        while keep >= minimum:
-            shortened = self._tokenizer.decode(state_ids[:keep], skip_special_tokens=False)
+        if mode == "head_tail":
+            marker_overhead = max(1, len(self._encode(HEAD_TAIL_MARKER)))
+            keep = min(len(state_ids) - 1, max(2, avail - marker_overhead))
+            min_keep = max(2, minimum - marker_overhead) if len(state_ids) >= 2 else minimum
+        else:
+            keep = min(len(state_ids), avail)
+            min_keep = minimum
+        while keep >= min_keep:
+            shortened = slice_state_text(self._tokenizer, state_ids, keep, mode, self._escape)
             prefix_ids = self._encode(self._prefix_text(shortened))
             if len(prefix_ids) <= budget:
                 self._truncated_states += 1
+                self._group_truncated = True
                 return prefix_ids
             keep -= max(1, len(prefix_ids) - budget)
         raise BackendError(
@@ -1094,14 +1132,23 @@ class DecoderBackend:
 
     def _run_group(self, state_text: str, suffixes: list[str]) -> list[list[float]]:
         """Letter log-probabilities for every suffix over a state."""
+        mode = self._active_truncation or self.truncation
         suffix_ids = [self._encode(text) for text in suffixes]
         longest = max(len(ids) for ids in suffix_ids)
-        if longest >= self.max_length - MIN_STATE_TOKENS:
-            raise BackendError(
-                "Question and options are too long for max_length while preserving state. "
-                "Shorten them or raise max_length within the model's context limit."
-            )
-        prefix_ids = self._fit_prefix(state_text, self.max_length - longest)
+        if mode == "error":
+            if longest >= self.max_length:
+                raise InputTooLongError(
+                    f"Prompt requires at least {longest + 1} tokens, exceeding "
+                    f"max_length={self.max_length} with truncation='error'."
+                )
+            prefix_ids = self._fit_prefix(state_text, self.max_length - longest, truncation="error")
+        else:
+            if longest >= self.max_length - MIN_STATE_TOKENS:
+                raise BackendError(
+                    "Question and options are too long for max_length while preserving state. "
+                    "Shorten them or raise max_length within the model's context limit."
+                )
+            prefix_ids = self._fit_prefix(state_text, self.max_length - longest, truncation=mode)
         counts = self._active_counts
         use_two_way = self.two_way and not self._share_prefix
         needs_one_way = any(
@@ -1127,10 +1174,22 @@ class DecoderBackend:
             groups[state].append(index)
         return groups
 
+    def _grouped_requests(
+        self, requests: Sequence[Any]
+    ) -> dict[tuple[str, TruncationMode], list[int]]:
+        groups: dict[tuple[str, TruncationMode], list[int]] = defaultdict(list)
+        for index, request in enumerate(requests):
+            key = (
+                self._escape(self._request_state_text(request)),
+                resolve_truncation_mode(request, self.truncation),
+            )
+            groups[key].append(index)
+        return groups
+
     def _guard(self, run: Any) -> Any:
         try:
             return run()
-        except BackendError:
+        except (BackendError, InputTooLongError):
             raise
         except Exception as exc:
             raise BackendError(
@@ -1138,28 +1197,54 @@ class DecoderBackend:
                 "Try device='cpu', fewer permutations, or a shorter max_length."
             ) from exc
 
-    def _fit_prompts(self, state: str, questions: list[str]) -> list[list[int]]:
+    def _fit_prompts(
+        self,
+        state: str,
+        questions: list[str],
+        *,
+        truncation: TruncationMode | None = None,
+    ) -> list[list[int]]:
         """Full prompt ids per question, trimming only the state to fit max_length."""
+        mode = (
+            validate_truncation_mode(truncation)
+            if truncation is not None
+            else (self._active_truncation or self.truncation)
+        )
         safe_state = self._escape(state)
         safe_questions = [self._escape(q) for q in questions]
-        state_ids = self._encode(safe_state)
-        keep = len(state_ids)
-        minimum = min(MIN_STATE_TOKENS, keep)
-        while True:
-            text = (
-                safe_state
-                if keep == len(state_ids)
-                else self._escape(self._tokenizer.decode(state_ids[:keep]))
+        rows = [self._prompt_ids(safe_state, q) for q in safe_questions]
+        untruncated_max = max(map(len, rows))
+        if untruncated_max <= self.max_length:
+            self._group_truncated = False
+            return rows
+        if mode == "error":
+            raise InputTooLongError(
+                f"Prompt requires {untruncated_max} tokens, exceeding "
+                f"max_length={self.max_length} with truncation='error'."
             )
-            rows = [self._prompt_ids(text, q) for q in safe_questions]
+        state_ids = self._encode(safe_state)
+        minimum = min(MIN_STATE_TOKENS, len(state_ids))
+        empty_max = max(len(self._prompt_ids("", q)) for q in safe_questions)
+        avail = self.max_length - empty_max
+        if avail < minimum or not state_ids:
+            raise BackendError("Question and options too long while preserving state.")
+        if mode == "head_tail":
+            marker_overhead = max(1, len(self._encode(HEAD_TAIL_MARKER)))
+            keep = min(len(state_ids) - 1, max(2, avail - marker_overhead))
+            min_keep = max(2, minimum - marker_overhead) if len(state_ids) >= 2 else minimum
+        else:
+            keep = min(len(state_ids) - 1, avail)
+            min_keep = minimum
+        while keep >= min_keep:
+            shortened = slice_state_text(self._tokenizer, state_ids, keep, mode, self._escape)
+            rows = [self._prompt_ids(shortened, q) for q in safe_questions]
             overflow = max(map(len, rows)) - self.max_length
             if overflow <= 0:
-                if keep < len(state_ids):
-                    self._truncated_states += 1
+                self._truncated_states += 1
+                self._group_truncated = True
                 return rows
             keep -= max(1, overflow)
-            if keep < minimum:
-                raise BackendError("Question and options too long while preserving state.")
+        raise BackendError("Question and options too long while preserving state.")
 
     def _warn_truncation(self, preserved: str) -> None:
         if self._truncated_states:
@@ -1188,6 +1273,7 @@ class DecoderBackend:
         with self._lock:
             self.load()
             self._truncated_states = 0
+            self._last_truncated = [False] * len(requests)
             for request in requests:
                 if len(request.choices) > self.max_options:
                     raise BackendError(
@@ -1195,9 +1281,7 @@ class DecoderBackend:
                         f"got {len(request.choices)}."
                     )
             results: list[list[float] | None] = [None] * len(requests)
-            for state_text, indexes in self._grouped(
-                [self._escape(self._request_state_text(r)) for r in requests]
-            ).items():
+            for (state_text, mode), indexes in self._grouped_requests(requests).items():
                 suffixes: list[str] = []
                 suffix_counts: list[int] = []
                 shifts: list[list[int]] = []
@@ -1219,12 +1303,17 @@ class DecoderBackend:
                         suffixes.append(self._question_text(question, rotated))
                         suffix_counts.append(count)
                 self._active_counts = suffix_counts
+                self._active_truncation = mode
+                self._group_truncated = False
                 try:
                     rows = self._guard(lambda: self._run_group(state_text, suffixes))
                 finally:
                     self._active_counts = None
+                    self._active_truncation = None
+                group_was_truncated = self._group_truncated
                 cursor = 0
                 for index, rotation in zip(indexes, shifts):
+                    self._last_truncated[index] = group_was_truncated
                     count = len(requests[index].choices)
                     totals = [0.0] * count
                     for shift in rotation:
@@ -1249,10 +1338,9 @@ class DecoderBackend:
         with self._lock:
             self.load()
             self._truncated_states = 0
+            self._last_statement_truncated = [False] * len(requests)
             results: list[list[float] | None] = [None] * len(requests)
-            for state_text, indexes in self._grouped(
-                [self._escape(self._request_state_text(r)) for r in requests]
-            ).items():
+            for (state_text, mode), indexes in self._grouped_requests(requests).items():
                 if self.prompt_format is not None:
                     specs = [
                         decision_statement_spec(requests[index], self.prompt_format, self._escape)
@@ -1260,13 +1348,18 @@ class DecoderBackend:
                     ]
                     suffixes = [self._question_text(q, opts) for q, opts, _ in specs]
                     self._active_counts = [len(opts) for _, opts, _ in specs]
+                    self._active_truncation = mode
+                    self._group_truncated = False
                     self._share_prefix = len(indexes) > 1
                     try:
                         rows = self._guard(lambda: self._run_group(state_text, suffixes))
                     finally:
                         self._active_counts = None
+                        self._active_truncation = None
                         self._share_prefix = False
+                    group_was_truncated = self._group_truncated
                     for index, row, (_, _, true_first) in zip(indexes, rows, specs):
+                        self._last_statement_truncated[index] = group_was_truncated
                         results[index] = (
                             [row[0], DECISION_NO_UNKNOWN, row[1]]
                             if true_first
@@ -1283,13 +1376,18 @@ class DecoderBackend:
                         for index in indexes
                     ]
                     self._active_counts = [len(STATEMENT_OPTIONS)] * len(suffixes)
+                    self._active_truncation = mode
+                    self._group_truncated = False
                     self._share_prefix = len(indexes) > 1
                     try:
                         rows = self._guard(lambda: self._run_group(state_text, suffixes))
                     finally:
                         self._active_counts = None
+                        self._active_truncation = None
                         self._share_prefix = False
+                    group_was_truncated = self._group_truncated
                     for index, row in zip(indexes, rows):
+                        self._last_statement_truncated[index] = group_was_truncated
                         results[index] = row[: len(STATEMENT_OPTIONS)]
             self._warn_truncation("statements")
             rows = [row for row in results if row is not None]
@@ -1310,6 +1408,8 @@ class DecoderBackend:
         with self._lock:
             self.load()
             self._truncated_states = 0
+            self._last_truncated = [False] * len(decisions)
+            self._last_statement_truncated = [False] * len(statements)
             for request in decisions:
                 if len(request.choices) > self.max_options:
                     raise BackendError(
@@ -1322,8 +1422,8 @@ class DecoderBackend:
             ]
             d_results: list[list[float] | None] = [None] * len(decisions)
             s_results: list[list[float] | None] = [None] * len(statements)
-            for state_text, group_indexes in self._grouped(
-                [self._escape(self._request_state_text(req)) for _, _, req in items]
+            for (state_text, mode), group_indexes in self._grouped_requests(
+                [req for _, _, req in items]
             ).items():
                 suffixes: list[str] = []
                 suffix_counts: list[int] = []
@@ -1362,15 +1462,20 @@ class DecoderBackend:
                         suffix_counts.append(len(STATEMENT_OPTIONS))
                         plan.append(("s_gen", out_idx, None, None))
                 self._active_counts = suffix_counts
+                self._active_truncation = mode
+                self._group_truncated = False
                 self._share_prefix = len(group_indexes) > 1
                 try:
                     rows = self._guard(lambda: self._run_group(state_text, suffixes))
                 finally:
                     self._active_counts = None
+                    self._active_truncation = None
                     self._share_prefix = False
+                group_was_truncated = self._group_truncated
                 cursor = 0
                 for step_kind, out_idx, arg1, arg2 in plan:
                     if step_kind == "d":
+                        self._last_truncated[out_idx] = group_was_truncated
                         count = int(arg1)
                         rotation = arg2
                         totals = [0.0] * count
@@ -1381,6 +1486,7 @@ class DecoderBackend:
                                 totals[option] += row[(option - shift) % count]
                         d_results[out_idx] = [total / len(rotation) for total in totals]
                     elif step_kind == "s_fmt":
+                        self._last_statement_truncated[out_idx] = group_was_truncated
                         row = rows[cursor]
                         cursor += 1
                         s_results[out_idx] = (
@@ -1389,6 +1495,7 @@ class DecoderBackend:
                             else [row[1], DECISION_NO_UNKNOWN, row[0]]
                         )
                     else:
+                        self._last_statement_truncated[out_idx] = group_was_truncated
                         row = rows[cursor]
                         cursor += 1
                         s_results[out_idx] = row[: len(STATEMENT_OPTIONS)]

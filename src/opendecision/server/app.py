@@ -9,13 +9,14 @@ from typing import Annotated, Any, Iterator
 from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from opendecision import DecisionModel, __version__
 from opendecision.errors import OpenDecisionError
 from opendecision.registry import list_models
 from opendecision.schemas import (
     MAX_QUESTIONS_PER_STATE,
+    TRUNCATION_MODES,
     Answer,
     BooleanResult,
     DecisionRequest,
@@ -25,6 +26,7 @@ from opendecision.schemas import (
     ScoreRequest,
     ScoreResult,
     StateValue,
+    TruncationMode,
     validate_state,
 )
 from opendecision.server.body import RequestBody
@@ -48,11 +50,18 @@ class BooleanRequest(BaseModel):
     abstain_threshold: float | None = Field(default=None, ge=0, le=1)
     margin_threshold: float | None = Field(default=None, ge=0, le=1)
     unsupported_threshold: float | None = Field(default=None, ge=0, le=1)
+    truncation: TruncationMode | None = None
 
     @field_validator("state")
     @classmethod
     def renderable_state(cls, value: StateValue) -> StateValue:
         return validate_state(value)
+
+    @model_validator(mode="after")
+    def enforce_strict_state_limit(self) -> BooleanRequest:
+        if self.truncation == "error":
+            validate_state(self.state, truncation="error")
+        return self
 
     @field_validator("question")
     @classmethod
@@ -71,11 +80,18 @@ class MultiLabelRequest(BaseModel):
     abstain_threshold: float | None = Field(default=None, ge=0, le=1)
     margin_threshold: float | None = Field(default=None, ge=0, le=1)
     unsupported_threshold: float | None = Field(default=None, ge=0, le=1)
+    truncation: TruncationMode | None = None
 
     @field_validator("state")
     @classmethod
     def renderable_state(cls, value: StateValue) -> StateValue:
         return validate_state(value)
+
+    @model_validator(mode="after")
+    def enforce_strict_state_limit(self) -> MultiLabelRequest:
+        if self.truncation == "error":
+            validate_state(self.state, truncation="error")
+        return self
 
     @field_validator("labels")
     @classmethod
@@ -97,6 +113,7 @@ def create_app(
     batch_size: int = 32,
     max_length: int | None = None,
     template: str = "default",
+    truncation: TruncationMode = "head_tail",
     precision: str | None = None,
     order_averaging: int = 1,
 ) -> FastAPI:
@@ -108,6 +125,8 @@ def create_app(
     """
     if max_concurrency < 1:
         raise ValueError("max_concurrency must be positive")
+    if truncation not in TRUNCATION_MODES:
+        raise ValueError(f"truncation must be one of {TRUNCATION_MODES}, got {truncation!r}")
     slots = BoundedSemaphore(max_concurrency)
 
     @asynccontextmanager
@@ -123,6 +142,7 @@ def create_app(
                 batch_size=batch_size,
                 max_length=max_length,
                 template=template,
+                truncation=truncation,
                 precision=precision,
                 **({"permutations": order_averaging} if order_averaging != 1 else {}),
             )
@@ -203,7 +223,12 @@ def create_app(
     @app.post("/v1/ask", response_model=dict[str, Answer])
     def ask(request: QuestionsRequest) -> dict[str, Answer]:
         with inference_slot() as engine:
-            return engine.ask(state=request.state, questions=request.questions)
+            return engine.ask(
+                state=request.state,
+                questions=request.questions,
+                images=request.images,
+                truncation=request.truncation,
+            )
 
     @app.post(SYSTEMONE_PATH, response_model=SystemOneResponse)
     def systemone(request: SystemOneRequest) -> SystemOneResponse:
