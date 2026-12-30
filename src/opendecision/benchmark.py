@@ -222,7 +222,7 @@ def _evaluate(model: Any, cases: list[BenchmarkCase]) -> list[Any]:
             outputs = [
                 DecisionModel._boolean_result(d)
                 if kind == "boolean"
-                else DecisionModel._score_result(r, d)
+                else DecisionModel._score_from_decision(r, d)
                 for r, d in zip(requests, decisions)
             ]
         if len(outputs) != len(indexes):

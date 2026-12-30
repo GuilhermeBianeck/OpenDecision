@@ -184,10 +184,13 @@ class DecisionModel:
                 for request, row in zip(validated, rows)
             ]
 
-    def _result(
+    def _build_decision(
         self,
         request: DecisionRequest,
         scores: list[float],
+        calibrated: list[float] | None,
+        calibration_temperature: float | None,
+        calibration_covers_choice_count: bool | None,
         elapsed_ms: float,
         inference_ms: float,
         batch_count: int,
@@ -199,7 +202,6 @@ class DecisionModel:
         if len(scores) != len(labels) or not all(math.isfinite(s) for s in scores):
             raise BackendError("Backend must return exactly one finite score per choice")
         normalized = softmax(scores)
-        calibrated = self.calibration.transform(scores) if self.calibration else None
         effective = calibrated if calibrated is not None else normalized
         # Deterministic tie-breaking is independent of caller option ordering.
         top = min(range(len(effective)), key=lambda i: (-effective[i], labels[i]))
@@ -218,12 +220,8 @@ class DecisionModel:
             "template": self.template,
             "max_length": self.max_length,
             "calibrated": self.calibration is not None,
-            "calibration_covers_choice_count": (
-                self.calibration.covers(len(request.choices)) if self.calibration else None
-            ),
-            "calibration_temperature": (
-                self.calibration.temperature_for(len(request.choices)) if self.calibration else None
-            ),
+            "calibration_covers_choice_count": calibration_covers_choice_count,
+            "calibration_temperature": calibration_temperature,
             "confidence_definition": "top1_minus_top2",
             "batch_size": batch_count,
             "batch_inference_ms": inference_ms,
@@ -249,6 +247,34 @@ class DecisionModel:
             backend=self.backend.name,
             model=self.backend.model_id,
             metadata=metadata,
+        )
+
+    def _result(
+        self,
+        request: DecisionRequest,
+        scores: list[float],
+        elapsed_ms: float,
+        inference_ms: float,
+        batch_count: int,
+        *,
+        force_abstain: bool = False,
+        extra_metadata: dict[str, object] | None = None,
+    ) -> DecisionResult:
+        labels = request.labels
+        if len(scores) != len(labels) or not all(math.isfinite(s) for s in scores):
+            raise BackendError("Backend must return exactly one finite score per choice")
+        calibrated = self.calibration.transform(scores) if self.calibration else None
+        return self._build_decision(
+            request,
+            scores,
+            calibrated,
+            self.calibration.temperature_for(len(request.choices)) if self.calibration else None,
+            self.calibration.covers(len(request.choices)) if self.calibration else None,
+            elapsed_ms,
+            inference_ms,
+            batch_count,
+            force_abstain=force_abstain,
+            extra_metadata=extra_metadata,
         )
 
     @property
@@ -402,8 +428,37 @@ class DecisionModel:
                     f"unsupported_threshold requires statement scoring; backend "
                     f"{self.backend.name!r} scores statements as a two-way choice"
                 )
-            choices = self.choose_batch([self._as_choice(request) for request in validated])
-            return [self._boolean_result(result) for result in choices]
+            choice_requests = [self._as_choice(request) for request in validated]
+            started = time.perf_counter()
+            with self._lock:
+                inference_start = time.perf_counter()
+                rows = self.backend.score_batch(choice_requests)
+                inference_ms = (time.perf_counter() - inference_start) * 1000
+                if len(rows) != len(choice_requests):
+                    raise BackendError("Backend returned the wrong number of score rows")
+                elapsed_ms = (time.perf_counter() - started) * 1000
+                decisions = [
+                    self._build_decision(
+                        req,
+                        row,
+                        self.calibration.transform_statement(row)
+                        if self.calibration is not None
+                        and len(row) == len(req.labels)
+                        and all(math.isfinite(s) for s in row)
+                        else None,
+                        self.calibration.effective_statement_temperature
+                        if self.calibration
+                        else None,
+                        (self.calibration.statement_temperature is not None)
+                        if self.calibration
+                        else None,
+                        elapsed_ms,
+                        inference_ms,
+                        len(choice_requests),
+                    )
+                    for req, row in zip(choice_requests, rows)
+                ]
+            return [self._boolean_result(result) for result in decisions]
         started = time.perf_counter()
         with self._lock:
             inference_start = time.perf_counter()
@@ -446,9 +501,12 @@ class DecisionModel:
             request.unsupported_threshold is not None
             and unsupported > request.unsupported_threshold
         )
-        decision = self._result(
+        decision = self._build_decision(
             self._as_choice(request),
             [entailment, contradiction],
+            self.calibration.transform_statement(logits) if self.calibration else None,
+            self.calibration.effective_statement_temperature if self.calibration else None,
+            (self.calibration.statement_temperature is not None) if self.calibration else None,
             elapsed_ms,
             inference_ms,
             batch_count,
@@ -534,6 +592,10 @@ class DecisionModel:
     def score_batch(self, requests: list[ScoreRequest]) -> list[ScoreResult]:
         """Score rubric requests as candidate decisions over their level descriptions."""
         validated = [ScoreRequest.model_validate(request) for request in requests]
+        if not validated:
+            return []
+        if len(validated) > 1024:
+            raise ValueError("at most 1024 requests per batch")
         decision_requests: list[DecisionRequest] = []
         for request in validated:
             item = DecisionRequest(
@@ -546,13 +608,61 @@ class DecisionModel:
             )
             item._is_score = True
             decision_requests.append(item)
-        decisions = self.choose_batch(decision_requests)
-        return [
-            self._score_result(request, decision) for request, decision in zip(validated, decisions)
-        ]
+        started = time.perf_counter()
+        with self._lock:
+            inference_start = time.perf_counter()
+            rows = self.backend.score_batch(decision_requests)
+            inference_ms = (time.perf_counter() - inference_start) * 1000
+            if len(rows) != len(validated):
+                raise BackendError("Backend returned the wrong number of score rows")
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            return [
+                self._score_result(
+                    request,
+                    row,
+                    elapsed_ms,
+                    inference_ms,
+                    len(validated),
+                    decision_request=decision_request,
+                )
+                for request, decision_request, row in zip(validated, decision_requests, rows)
+            ]
+
+    def _score_result(
+        self,
+        request: ScoreRequest,
+        scores: list[float],
+        elapsed_ms: float,
+        inference_ms: float,
+        batch_count: int,
+        *,
+        decision_request: DecisionRequest | None = None,
+    ) -> ScoreResult:
+        req = decision_request or DecisionRequest(
+            state=request.state,
+            question=request.question,
+            choices=request.levels,
+            abstain_threshold=request.abstain_threshold,
+            margin_threshold=request.margin_threshold,
+            include_raw_scores=request.include_raw_scores,
+        )
+        if len(scores) != len(req.labels) or not all(math.isfinite(s) for s in scores):
+            raise BackendError("Backend must return exactly one finite score per choice")
+        calibrated = self.calibration.transform_score(scores) if self.calibration else None
+        decision = self._build_decision(
+            req,
+            scores,
+            calibrated,
+            self.calibration.effective_score_temperature if self.calibration else None,
+            (self.calibration.score_temperature is not None) if self.calibration else None,
+            elapsed_ms,
+            inference_ms,
+            batch_count,
+        )
+        return self._score_from_decision(request, decision)
 
     @staticmethod
-    def _score_result(request: ScoreRequest, decision: DecisionResult) -> ScoreResult:
+    def _score_from_decision(request: ScoreRequest, decision: DecisionResult) -> ScoreResult:
         probabilities = {
             str(index): decision.probabilities[level] for index, level in enumerate(request.levels)
         }
@@ -684,8 +794,37 @@ class DecisionModel:
                     include_raw_scores=spec.include_raw_scores,
                 )
         answers: dict[str, Answer] = {}
-        for (key, _), result in zip(decisions, self.choose_batch([r for _, r in decisions])):
-            answers[key] = self._score_result(scores[key], result) if key in scores else result
+        if decisions:
+            decision_batch = [r for _, r in decisions]
+            if len(decision_batch) > 1024:
+                raise ValueError("at most 1024 requests per batch")
+            self._check_images(decision_batch)
+            started = time.perf_counter()
+            with self._lock:
+                inference_start = time.perf_counter()
+                rows = self.backend.score_batch(decision_batch)
+                inference_ms = (time.perf_counter() - inference_start) * 1000
+                if len(rows) != len(decision_batch):
+                    raise BackendError("Backend returned the wrong number of score rows")
+                elapsed_ms = (time.perf_counter() - started) * 1000
+                for (key, decision_req), row in zip(decisions, rows):
+                    if key in scores:
+                        answers[key] = self._score_result(
+                            scores[key],
+                            row,
+                            elapsed_ms,
+                            inference_ms,
+                            len(decision_batch),
+                            decision_request=decision_req,
+                        )
+                    else:
+                        answers[key] = self._result(
+                            decision_req,
+                            row,
+                            elapsed_ms,
+                            inference_ms,
+                            len(decision_batch),
+                        )
         for (key, _), result in zip(statements, self.statement_batch([r for _, r in statements])):
             answers[key] = result
         return {key: answers[key] for key in request.questions}

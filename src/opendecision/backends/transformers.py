@@ -109,6 +109,8 @@ class TransformersBackend:
                 "Custom PyTorch model_path is unsupported because it would misstate model identity. "
                 "Use the 'onnx' backend with a verified export manifest for local artifacts."
             )
+        if precision is None and device != "auto":
+            precision = default_precision(device)
         self.name = name
         self.model_id = model_id
         self.revision = revision

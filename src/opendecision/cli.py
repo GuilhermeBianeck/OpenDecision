@@ -392,92 +392,170 @@ def _consistency(args: argparse.Namespace) -> dict[str, Any]:
     return report
 
 
-def _calibration_rows(engine: Any, cases: list[Any]) -> tuple[list[list[float]], list[int]]:
-    """Score labeled choice and boolean cases in batches and return raw score rows with labels."""
+def _calibration_primitives(
+    engine: Any, cases: list[Any]
+) -> dict[str, tuple[list[list[float]], list[int], list[str], list[str]]]:
+    """Score labeled choice, statement, and ordinal score cases separately by primitive."""
     from opendecision.schemas import DecisionRequest, StatementRequest
 
-    ordered: list[tuple[list[float], int] | None] = [None] * len(cases)
-    choice_indexes = [i for i, case in enumerate(cases) if case.kind == "choice"]
-    boolean_indexes = [i for i, case in enumerate(cases) if case.kind == "boolean"]
+    choice_cases = [c for c in cases if c.kind == "choice"]
+    boolean_cases = [c for c in cases if c.kind == "boolean"]
+    score_cases = [c for c in cases if c.kind == "score"]
 
-    for offset in range(0, len(choice_indexes), 32):
-        chunk_idx = choice_indexes[offset : offset + 32]
-        results = engine.choose_batch(
+    choice_rows: list[list[float]] = []
+    choice_targets: list[int] = []
+    for offset in range(0, len(choice_cases), 32):
+        chunk = choice_cases[offset : offset + 32]
+        raw_rows = engine.backend.score_batch(
             [
                 DecisionRequest(
-                    state=cases[i].state,
-                    question=cases[i].question,
-                    choices=cases[i].choices,
-                    include_raw_scores=True,
+                    state=case.state,
+                    question=case.question,
+                    choices=case.choices,
                 )
-                for i in chunk_idx
+                for case in chunk
             ]
         )
-        for i, result in zip(chunk_idx, results):
-            if result.raw_scores is None:
-                raise ValueError("Backend did not expose scores required for calibration")
-            case = cases[i]
-            ordered[i] = (
-                [result.raw_scores[choice] for choice in case.choices],
-                case.choices.index(case.target),
-            )
+        for case, row in zip(chunk, raw_rows):
+            choice_rows.append([float(v) for v in row])
+            choice_targets.append(case.choices.index(case.target))
 
-    for offset in range(0, len(boolean_indexes), 32):
-        chunk_idx = boolean_indexes[offset : offset + 32]
-        if hasattr(engine.backend, "score_statements"):
+    stmt_rows: list[list[float]] = []
+    stmt_targets: list[int] = []
+    for offset in range(0, len(boolean_cases), 32):
+        chunk = boolean_cases[offset : offset + 32]
+        if engine.supports_statements:
             raw_rows = engine.backend.score_statements(
-                [
-                    StatementRequest(state=cases[i].state, statement=cases[i].statement)
-                    for i in chunk_idx
-                ]
+                [StatementRequest(state=case.state, statement=case.statement) for case in chunk]
             )
-            for i, row in zip(chunk_idx, raw_rows):
+            for case, row in zip(chunk, raw_rows):
                 entailment, _, contradiction = row
-                ordered[i] = (
-                    [entailment, contradiction],
-                    0 if cases[i].target == "yes" else 1,
-                )
+                stmt_rows.append([float(entailment), float(contradiction)])
+                stmt_targets.append(0 if case.target == "yes" else 1)
         else:
-            results = engine.choose_batch(
+            raw_rows = engine.backend.score_batch(
                 [
                     DecisionRequest(
-                        state=cases[i].state,
-                        question=cases[i].statement,
+                        state=case.state,
+                        question=case.statement,
                         choices=["yes", "no"],
-                        include_raw_scores=True,
                     )
-                    for i in chunk_idx
+                    for case in chunk
                 ]
             )
-            for i, result in zip(chunk_idx, results):
-                if result.raw_scores is None:
-                    raise ValueError("Backend did not expose scores required for calibration")
-                ordered[i] = (
-                    [result.raw_scores["yes"], result.raw_scores["no"]],
-                    0 if cases[i].target == "yes" else 1,
-                )
+            for case, row in zip(chunk, raw_rows):
+                stmt_rows.append([float(row[0]), float(row[1])])
+                stmt_targets.append(0 if case.target == "yes" else 1)
 
-    scores = [pair[0] for pair in ordered if pair is not None]
-    targets = [pair[1] for pair in ordered if pair is not None]
-    return scores, targets
+    ord_rows: list[list[float]] = []
+    ord_targets: list[int] = []
+    for offset in range(0, len(score_cases), 32):
+        chunk = score_cases[offset : offset + 32]
+        reqs: list[DecisionRequest] = []
+        for case in chunk:
+            req = DecisionRequest(
+                state=case.state,
+                question=case.question,
+                choices=case.levels,
+            )
+            req._is_score = True
+            reqs.append(req)
+        raw_rows = engine.backend.score_batch(reqs)
+        for case, row in zip(chunk, raw_rows):
+            ord_rows.append([float(v) for v in row])
+            ord_targets.append(int(case.target_level))
+
+    return {
+        "choice": (
+            choice_rows,
+            choice_targets,
+            [c.group_id for c in choice_cases],
+            [c.base_id or c.id for c in choice_cases],
+        ),
+        "statement": (
+            stmt_rows,
+            stmt_targets,
+            [c.group_id for c in boolean_cases],
+            [c.base_id or c.id for c in boolean_cases],
+        ),
+        "score": (
+            ord_rows,
+            ord_targets,
+            [c.group_id for c in score_cases],
+            [c.base_id or c.id for c in score_cases],
+        ),
+    }
 
 
-def _held_out_effect(profile: Any, scores: list[list[float]], targets: list[int]) -> dict[str, Any]:
-    """Calibration metrics on rows the profile was not fitted on."""
-    from opendecision.confidence import softmax
+def _measure_slice(scores: list[list[float]], targets: list[int], transform: Any) -> dict[str, Any]:
     from opendecision.metrics import classification_metrics
 
-    def measure(transform: Any) -> dict[str, Any]:
-        records = [
+    records = []
+    for row, target in zip(scores, targets):
+        probs = transform(row)
+        records.append(
             {
                 "target": str(target),
-                "probabilities": {str(i): p for i, p in enumerate(transform(row))},
-                "choice": str(max(range(len(row)), key=lambda i: transform(row)[i])),
+                "probabilities": {str(i): p for i, p in enumerate(probs)},
+                "choice": str(max(range(len(probs)), key=lambda i: probs[i])),
                 "confidence": 0.0,
                 "abstained": False,
             }
-            for row, target in zip(scores, targets)
-        ]
+        )
+    metrics = classification_metrics(records)
+    return {
+        key: metrics[key]
+        for key in ("count", "accuracy", "ece", "negative_log_likelihood", "brier_score")
+    }
+
+
+def _held_out_effect(
+    profile: Any,
+    primitives: dict[str, tuple[list[list[float]], list[int], list[str], list[str]]],
+) -> dict[str, Any]:
+    """Calibration metrics on held-out validation rows across decoupled primitives."""
+    from opendecision.confidence import softmax
+    from opendecision.metrics import classification_metrics
+
+    transforms = {
+        "choice": profile.transform,
+        "statement": profile.transform_statement,
+        "score": profile.transform_score,
+    }
+    by_primitive: dict[str, Any] = {}
+    before_records: list[dict[str, Any]] = []
+    after_records: list[dict[str, Any]] = []
+    for name in ("choice", "statement", "score"):
+        rows, targets, _, _ = primitives[name]
+        if not rows:
+            continue
+        by_primitive[name] = {
+            "before": _measure_slice(rows, targets, softmax),
+            "after": _measure_slice(rows, targets, transforms[name]),
+        }
+        for row, target in zip(rows, targets):
+            raw_probs = softmax(row)
+            cal_probs = transforms[name](row)
+            before_records.append(
+                {
+                    "target": str(target),
+                    "probabilities": {str(i): p for i, p in enumerate(raw_probs)},
+                    "choice": str(max(range(len(raw_probs)), key=lambda i: raw_probs[i])),
+                    "confidence": 0.0,
+                    "abstained": False,
+                }
+            )
+            after_records.append(
+                {
+                    "target": str(target),
+                    "probabilities": {str(i): p for i, p in enumerate(cal_probs)},
+                    "choice": str(max(range(len(cal_probs)), key=lambda i: cal_probs[i])),
+                    "confidence": 0.0,
+                    "abstained": False,
+                }
+            )
+
+    def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         metrics = classification_metrics(records)
         return {
             key: metrics[key]
@@ -485,8 +563,9 @@ def _held_out_effect(profile: Any, scores: list[list[float]], targets: list[int]
         }
 
     return {
-        "before": measure(softmax),
-        "after": measure(profile.transform),
+        "before": summarize(before_records),
+        "after": summarize(after_records),
+        "by_primitive": by_primitive,
         "note": "Temperature scaling never changes candidate ordering, so accuracy is identical.",
     }
 
@@ -501,8 +580,6 @@ def _calibrate(args: argparse.Namespace) -> dict[str, Any]:
         )
     args.calibration = "none"  # fit raw scores, never on top of a shipped profile
 
-    # Calibration fits the candidate softmax across choice and boolean statement
-    # [entailment, contradiction] pairs, which DecisionModel transforms identically.
     fit_splits = (
         {"calibration", "train"} if getattr(args, "include_train", False) else {"calibration"}
     )
@@ -512,9 +589,18 @@ def _calibrate(args: argparse.Namespace) -> dict[str, Any]:
             case
             for case in dataset
             if case.split in splits
-            and case.kind in {"choice", "boolean"}
-            and case.family in {"objective", "agent_control", "robustness", "verification"}
-            and case.target is not None
+            and (
+                (
+                    case.kind in {"choice", "boolean"}
+                    and case.family in {"objective", "agent_control", "robustness", "verification"}
+                    and case.target is not None
+                )
+                or (
+                    case.kind == "score"
+                    and case.family == "ordinal"
+                    and case.target_level is not None
+                )
+            )
         ]
 
     dataset = load_dataset(args.dataset)
@@ -522,11 +608,18 @@ def _calibrate(args: argparse.Namespace) -> dict[str, Any]:
     if not cases:
         raise ValueError("Dataset has no labeled objective examples in the calibration split")
     engine = _load_model(args)
-    scores, targets = _calibration_rows(engine, cases)
+    cal_data = _calibration_primitives(engine, cases)
+    validation = [] if args.no_validation else labeled({"validation"})
+    val_data = _calibration_primitives(engine, validation) if validation else None
+
+    c_rows, c_targets, c_groups, c_seeds = cal_data["choice"]
+    st_rows, st_targets, st_groups, st_seeds = cal_data["statement"]
+    sc_rows, sc_targets, sc_groups, sc_seeds = cal_data["score"]
+
     backend = engine.backend
     profile = fit_temperature(
-        scores,
-        targets,
+        c_rows,
+        c_targets,
         backend=backend.name,
         model=backend.model_id,
         revision=backend.revision,
@@ -537,22 +630,65 @@ def _calibrate(args: argparse.Namespace) -> dict[str, Any]:
         dataset_sha256=hashlib.sha256(args.dataset.read_bytes()).hexdigest(),
         per_choice_count=not args.pooled,
         min_rows_per_count=args.min_rows_per_count,
+        cluster_ids=c_groups if c_rows else None,
+        seed_ids=c_seeds if c_rows else None,
+        validation_rows=val_data["choice"][0] if (val_data and val_data["choice"][0]) else None,
+        validation_labels=val_data["choice"][1] if (val_data and val_data["choice"][0]) else None,
+        validation_cluster_ids=(
+            val_data["choice"][2] if (val_data and val_data["choice"][0]) else None
+        ),
+        validation_seed_ids=(
+            val_data["choice"][3] if (val_data and val_data["choice"][0]) else None
+        ),
+        statement_rows=st_rows or None,
+        statement_labels=st_targets if st_rows else None,
+        statement_cluster_ids=st_groups if st_rows else None,
+        statement_seed_ids=st_seeds if st_rows else None,
+        validation_statement_rows=(
+            val_data["statement"][0] if (val_data and val_data["statement"][0]) else None
+        ),
+        validation_statement_labels=(
+            val_data["statement"][1] if (val_data and val_data["statement"][0]) else None
+        ),
+        validation_statement_cluster_ids=(
+            val_data["statement"][2] if (val_data and val_data["statement"][0]) else None
+        ),
+        validation_statement_seed_ids=(
+            val_data["statement"][3] if (val_data and val_data["statement"][0]) else None
+        ),
+        ordinal_rows=sc_rows or None,
+        ordinal_labels=sc_targets if sc_rows else None,
+        ordinal_cluster_ids=sc_groups if sc_rows else None,
+        ordinal_seed_ids=sc_seeds if sc_rows else None,
+        validation_ordinal_rows=(
+            val_data["score"][0] if (val_data and val_data["score"][0]) else None
+        ),
+        validation_ordinal_labels=(
+            val_data["score"][1] if (val_data and val_data["score"][0]) else None
+        ),
+        validation_ordinal_cluster_ids=(
+            val_data["score"][2] if (val_data and val_data["score"][0]) else None
+        ),
+        validation_ordinal_seed_ids=(
+            val_data["score"][3] if (val_data and val_data["score"][0]) else None
+        ),
     )
     profile.save(args.output)
+    all_rows = [*c_rows, *st_rows, *sc_rows]
     report: dict[str, Any] = {
         "output": str(args.output),
         "examples": len(cases),
+        "examples_by_primitive": {
+            "choice": len(c_rows),
+            "statement": len(st_rows),
+            "score": len(sc_rows),
+        },
         "split": "calibration",
         "fitted_splits": sorted(fit_splits),
-        "candidate_counts": dict(sorted(Counter(len(row) for row in scores).items())),
+        "candidate_counts": dict(sorted(Counter(len(row) for row in all_rows).items())),
         "profile": profile.model_dump(mode="json"),
+        "validation": _held_out_effect(profile, val_data) if val_data else None,
     }
-    validation = [] if args.no_validation else labeled({"validation"})
-    if validation:
-        held_out_scores, held_out_targets = _calibration_rows(engine, validation)
-        report["validation"] = _held_out_effect(profile, held_out_scores, held_out_targets)
-    else:
-        report["validation"] = None
     return report
 
 
