@@ -16,6 +16,13 @@ def test_models_and_doctor(capsys):
     assert isinstance(report["mps_available"], bool)
     if report["mps_available"] and not report["cuda_available"]:
         assert report["recommended_device"] == "mps"
+    assert main(["tasks"]) == 0
+    task_rows = json.loads(capsys.readouterr().out)
+    assert len(task_rows) == 9
+    for row in task_rows:
+        assert row["backend"] not in {"lfm25", "lfm25_26b"}
+        assert row["portable"] not in {"lfm25", "lfm25_26b"}
+        assert "lfm25" not in row["runners_up"]
 
 
 @pytest.mark.parametrize("command", ["decide", "rank", "boolean"])

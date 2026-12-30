@@ -13,6 +13,9 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "license": "Apache-2.0",
         "parameters": 70_831_107,
         "weights_bytes": 283_353_172,
+        # Isolated model peak from benchmarks/reports/tiny-mps-test.json
+        # (1.21 GB process peak RSS minus 512 MiB runtime overhead; 0.60 GB total RSS on CPU).
+        "memory_bytes": 680_000_000,
         "context_limit": 512,
         "description": "DeBERTa-v3-xsmall NLI baseline; English.",
     },
@@ -24,6 +27,9 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "license": "Apache-2.0",
         "parameters": 149_607_171,
         "weights_bytes": 598_442_860,
+        # Isolated model peak from benchmarks/reports/base-mps-test.json
+        # (1.33 GB process peak RSS minus 512 MiB runtime overhead).
+        "memory_bytes": 800_000_000,
         "context_limit": 2048,
         "description": "ModernBERT NLI baseline; English; retained NLI verifier.",
     },
@@ -51,6 +57,9 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "license": "Apache-2.0",
         "parameters": 596_050_944,
         "weights_bytes": 1_192_137_232,
+        # 1.19 GB bf16 weights plus non-overhead host buffers from benchmarks/reports/smart-mps-test.json
+        # (0.90 GB host peak RSS alongside Metal GPU weights).
+        "memory_bytes": 1_560_000_000,
         # Upstream recommends remaining within its 16,384-token training length.
         "context_limit": 16384,
         "description": "Skywork Qwen3 reward scorer; no text generation.",
@@ -63,6 +72,9 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "license": "Apache-2.0",
         "parameters": 596_049_920,
         "weights_bytes": 1_503_300_328,
+        # 1.50 GB bf16 weights plus non-overhead host/KV buffers from benchmarks/reports/decoder-mps-test.json
+        # (1.14 GB host peak RSS alongside Metal GPU weights).
+        "memory_bytes": 2_110_000_000,
         # Upstream context is 32,768 tokens; the default limit caps at 2,048.
         "context_limit": 32768,
         "description": "Qwen3 0.6B decoder; encodes each state once and reads option letters.",
@@ -124,12 +136,16 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "revision": "7ccafdb04c36936f4f1c4685198c6c9a40275932",
         "family": "decoder-mlx",
         "license": "LFM-1.0",
+        "deprecated": True,
         "parameters": 1_200_000_000,
         "weights_bytes": 658_540_250,
         # Peak measured on the longest public benchmark states at full context.
         "memory_bytes": 1_450_000_000,
         "context_limit": 8192,
-        "description": "LFM2.5 1.2B instruct, MLX affine Q4; fast local decision candidate.",
+        "description": (
+            "Deprecated legacy LFM2.5 1.2B instruct (non-OSI LFM-1.0); use 'saif' or 'lightning' "
+            "(Apache-2.0)."
+        ),
     },
     "qwen35_4b": {
         "name": "qwen35_4b",
@@ -151,10 +167,14 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "revision": "04efa23776ce61ec34ec95ec34c859854c89542b",
         "family": "decoder-mlx",
         "license": "LFM-1.0",
+        "deprecated": True,
         "parameters": 2_600_000_000,
         "weights_bytes": 1_583_152_892,
         "context_limit": 8192,
-        "description": "LFM2.5 2.6B, MLX affine Q4; larger quality candidate.",
+        "description": (
+            "Deprecated legacy LFM2.5 2.6B (non-OSI LFM-1.0); use 'saif' or 'lightning' "
+            "(Apache-2.0)."
+        ),
     },
     "lightning": {
         "name": "lightning",
@@ -218,6 +238,9 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "license": "Apache-2.0",
         "parameters": 567_755_777,
         "weights_bytes": 2_271_071_852,
+        # Isolated model peak from benchmarks/reports/multilingual-mps-test.json
+        # (4.13 GB process peak RSS minus 512 MiB runtime overhead).
+        "memory_bytes": 3_600_000_000,
         "context_limit": 8192,
         "description": "Multilingual BGE relevance scorer; experimental decision adapter.",
     },

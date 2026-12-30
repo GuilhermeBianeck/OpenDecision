@@ -295,6 +295,12 @@ def doctor() -> dict[str, Any]:
                     )
                 except (OSError, ValueError, subprocess.CalledProcessError):
                     pass
+    if report["ram_gib"] is None:
+        from opendecision import memory
+
+        total_ram = memory.total_bytes()
+        if total_ram is not None:
+            report["ram_gib"] = round(total_ram / 1024**3, 2)
     if importlib.util.find_spec("torch") is not None:
         try:
             import torch
@@ -568,6 +574,7 @@ def run(args: argparse.Namespace) -> Any:
             {
                 "task": p.task,
                 "backend": p.backend,
+                "portable": p.portable_backend,
                 "summary": p.summary,
                 "evidence": p.evidence,
                 "runners_up": list(p.runners_up),

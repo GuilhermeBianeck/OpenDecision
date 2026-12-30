@@ -6,6 +6,7 @@ import importlib.util
 import os
 import platform
 import sys
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -128,7 +129,7 @@ def default_model(device: str = "auto") -> str:
         return "tiny"
 
 
-def _resolve_name(name: str, device: str = "auto") -> str:
+def _resolve_name(name: str, device: str = "auto", *, _stacklevel: int = 2) -> str:
     aliases = {
         "auto": "largha",
         "bge": "multilingual",
@@ -155,8 +156,16 @@ def _resolve_name(name: str, device: str = "auto") -> str:
     if resolved not in {*MODEL_SPECS, "demo", "onnx"}:
         raise BackendError(
             f"Unknown model {name!r}. Choose tiny, base, smart, largha, multilingual, decoder, "
-            "saif, saif_torch, qwen35, lfm25, lightning, lightning_torch, lightning_vision, "
+            "saif, saif_torch, qwen35, qwen35_4b, lightning, lightning_torch, lightning_vision, "
             "demo, or onnx."
+        )
+    spec = MODEL_SPECS.get(resolved)
+    if spec is not None and spec.get("deprecated"):
+        warnings.warn(
+            f"Model {resolved!r} ({spec['model_id']}, license {spec['license']}) is deprecated "
+            "under the OSI-only model policy; use 'saif' or 'lightning' (Apache-2.0) instead.",
+            DeprecationWarning,
+            stacklevel=_stacklevel,
         )
     return resolved
 
@@ -204,7 +213,7 @@ def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> D
     if name == "auto":
         resolved = default_model(device)
     else:
-        resolved = _resolve_name(name, device)
+        resolved = _resolve_name(name, device, _stacklevel=3)
     if kwargs.get("permutations", 1) != 1 and resolved not in DECODERS:
         raise BackendError(
             f"Order averaging applies to decoder backends ({', '.join(sorted(DECODERS))}); "
@@ -274,7 +283,7 @@ def pull_model(name: str, device: str = "cpu") -> dict[str, Any]:
     Files use the standard Hugging Face cache (including HF_HOME/HF_HUB_CACHE).
     No user input is ever sent to the Hub; the smoke input is a public fixture.
     """
-    resolved = _resolve_name(name, device)
+    resolved = _resolve_name(name, device, _stacklevel=3)
     if resolved == "onnx":
         raise BackendError("ONNX artifacts are local exports. Use scripts/export_onnx.py first.")
     if resolved == "demo":

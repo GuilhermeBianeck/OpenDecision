@@ -21,27 +21,44 @@ class CappedBackend(FixedBackend):
         return [[float(sorted(r.labels).index(c)) for c in r.labels] for r in requests]
 
 
-def test_every_profile_names_a_real_backend_and_cites_evidence():
+def test_every_profile_names_a_real_osi_backend_and_cites_evidence():
+    from opendecision.backends.catalog import MODEL_SPECS
     from opendecision.registry import list_models
 
     known = {model["name"] for model in list_models()}
-    assert profiles(), "the table must not be empty"
+    active_osi = {
+        name
+        for name, spec in MODEL_SPECS.items()
+        if not spec.get("deprecated") and spec["license"] in {"Apache-2.0", "MIT"}
+    }
+    assert len(profiles()) == 9
     for profile in profiles():
-        assert profile.backend in known, profile.task
-        assert set(profile.runners_up) <= known, profile.task
+        assert profile.backend in known and profile.backend in active_osi, profile.task
+        assert set(profile.runners_up) <= active_osi, profile.task
         assert profile.backend not in profile.runners_up
+        assert profile.portable_backend in active_osi, profile.task
         # A recommendation without a number is an opinion, not a measurement.
         assert any(character.isdigit() for character in profile.evidence), profile.task
         assert profile.task in profile.describe()
     assert [p.task for p in profiles()] == sorted(TASKS)
 
 
-def test_recommend_returns_the_measured_choice_and_rejects_unknown_tasks():
-    assert recommend("verification").backend == "qwen35"
+def test_recommend_returns_the_measured_v03_choice_and_rejects_unknown_tasks():
+    assert recommend("verification").backend == "lightning"
+    assert recommend("verification").portable_backend == "base"
     assert recommend("classification").backend == "lightning"
+    assert recommend("classification").portable_backend == "largha"
+    assert recommend("ranking").backend == "saif"
+    assert recommend("ranking").portable_backend == "largha"
+    assert recommend("policy").backend == "lightning"
+    assert recommend("policy").portable_backend == "base"
+    assert recommend("wide_choice").backend == "lightning"
+    assert recommend("wide_choice").portable_backend == "decoder"
     assert recommend("relevance").backend == "multilingual"
     assert recommend("stated_facts").backend == "decoder"
+    assert recommend("many_questions").backend == "decoder"
     assert recommend("rubric").backend == "lightning"
+    assert recommend("rubric").portable_backend == "smart"
     with pytest.raises(BackendError, match="Unknown task"):
         recommend("chess")
 
@@ -50,7 +67,11 @@ def test_apple_only_recommendations_name_a_portable_alternative():
     """MLX runs on Apple silicon only, so those entries must not strand other platforms."""
     from opendecision.backends.catalog import MODEL_SPECS
 
-    mlx = {name for name, spec in MODEL_SPECS.items() if spec["family"].endswith("-mlx")}
+    mlx = {
+        name
+        for name, spec in MODEL_SPECS.items()
+        if spec["family"].endswith("-mlx") or spec["family"] == "decision-vlm"
+    }
     assert mlx, "the catalog should still hold MLX candidates"
     for profile in profiles():
         if profile.backend in mlx:
@@ -113,8 +134,13 @@ def test_backends_advertise_their_option_cap():
 
     assert create_backend("decoder").max_options == MAX_OPTIONS == 255
     assert create_backend("qwen35").max_options == 255
+    assert create_backend("saif").max_options == 255
+    assert create_backend("saif_torch").max_options == 255
     assert create_backend("lightning").max_options == 255
+    assert create_backend("lightning_torch").max_options == 255
     assert create_backend("lightning_vision").max_options == 255
-    assert create_backend("lfm25").max_options == 26
+    assert create_backend("largha").max_options == 255
+    with pytest.warns(DeprecationWarning, match="saif"):
+        assert create_backend("lfm25").max_options == 26
     # Cross-encoders have no special cap; the schema bound of 256 applies.
     assert DecisionModel(backend=FixedBackend()).max_choices == 256

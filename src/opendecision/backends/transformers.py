@@ -158,7 +158,7 @@ class TransformersBackend:
                 return
             started = time.perf_counter()
             if self.name in MODEL_SPECS:
-                check_memory(MODEL_SPECS[self.name])
+                check_memory(MODEL_SPECS[self.name], device=self.device)
             try:
                 import torch
                 from transformers import AutoModelForSequenceClassification, AutoTokenizer

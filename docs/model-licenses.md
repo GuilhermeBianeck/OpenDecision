@@ -13,16 +13,16 @@ Verified against the upstream Hugging Face model cards, configs, and Hub file me
 | `saif` | [Ggabc/saif-2b-r3-mlx-4bit](https://huggingface.co/Ggabc/saif-2b-r3-mlx-4bit/tree/3c0144179d34b8cdd4998fe6cb3b1daacc0013f1) | Apache-2.0 | 1,059,405,200 bytes | 2B |
 | `saif_torch` | [GyrTech/saif-2b-r3](https://huggingface.co/GyrTech/saif-2b-r3/tree/7ba150ddefb31046a7449d64793497e28cfede99) | Apache-2.0 | 3,763,687,248 bytes | 2B |
 | `qwen35` | [mlx-community/Qwen3.5-2B-4bit](https://huggingface.co/mlx-community/Qwen3.5-2B-4bit/tree/674aaa7240b91e8012fcad5d791b7dfe5ba90207) | Apache-2.0 | 1,722,271,785 bytes | 2B |
-| `lfm25` | [LiquidAI/LFM2.5-1.2B-Instruct-MLX-4bit](https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-MLX-4bit/tree/7ccafdb04c36936f4f1c4685198c6c9a40275932) | LFM-1.0 | 658,540,250 bytes | 1.2B |
+| `lfm25` *(deprecated)* | [LiquidAI/LFM2.5-1.2B-Instruct-MLX-4bit](https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-MLX-4bit/tree/7ccafdb04c36936f4f1c4685198c6c9a40275932) | LFM-1.0 *(deprecated)* | 658,540,250 bytes | 1.2B |
 | `qwen35_4b` | [mlx-community/Qwen3.5-4B-4bit](https://huggingface.co/mlx-community/Qwen3.5-4B-4bit/tree/0e7ffd5c629ef7719d4cbc04069232580bfa9d9c) | Apache-2.0 | 3,034,300,695 bytes | 4B |
 | `lightning` | [Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit](https://huggingface.co/Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit/tree/bc1df1f5d81834489f2c6ff1dc6cd2c02412d702) | Apache-2.0 | 3,034,301,568 bytes | 4B |
 | `lightning_torch` | [h2oai/h2o-lightning-4b](https://huggingface.co/h2oai/h2o-lightning-4b/tree/16910602afefc1ac381cc2a2e6f4fd51856b8ac4) | Apache-2.0 | 9,319,828,160 bytes | 4B |
 | `lightning_vision` | [Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit](https://huggingface.co/Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit/tree/bc1df1f5d81834489f2c6ff1dc6cd2c02412d702) | Apache-2.0 | 3,034,301,568 bytes | 4B |
-| `lfm25_26b` | [LiquidAI/LFM2.5-2.6B-MLX-4bit](https://huggingface.co/LiquidAI/LFM2.5-2.6B-MLX-4bit/tree/04efa23776ce61ec34ec95ec34c859854c89542b) | LFM-1.0 | 1,583,152,892 bytes | 2.6B |
+| `lfm25_26b` *(deprecated)* | [LiquidAI/LFM2.5-2.6B-MLX-4bit](https://huggingface.co/LiquidAI/LFM2.5-2.6B-MLX-4bit/tree/04efa23776ce61ec34ec95ec34c859854c89542b) | LFM-1.0 *(deprecated)* | 1,583,152,892 bytes | 2.6B |
 
 Sizes above count `model.safetensors` only; tokenizers and metadata add disk space. Values are from each model's official Hub API `?blobs=true` response. DeBERTa also has a 512-element integer buffer, excluded from the parameter count. These are actual upstream artifact sizes, not the smaller quantization targets in the project proposal. The multilingual model is substantially larger than the default base model.
 
-All five model cards declare Apache-2.0. The decoder parameter count was computed from the loaded checkpoint (`sum(p.numel())`); its safetensors file stores bfloat16 weights, so float32 inference roughly doubles resident memory over the file size. Under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0), commercial use and redistribution are permitted subject to its conditions, including retaining applicable copyright, license, and notice material, identifying modifications, and respecting its patent and trademark provisions. An upstream model-card license declaration does not independently establish rights to every underlying training example. The repository does not relicense upstream datasets or promise legal clearance for a particular application.
+Every active (non-deprecated) catalog entry declares an OSI-approved `Apache-2.0` or `MIT` license and is enforced in CI by `tests/test_catalog_licenses.py`. Legacy `LFM-1.0` aliases (`lfm25`, `lfm25_26b`) are deprecated, emit a `DeprecationWarning` recommending `saif` or `lightning` (`Apache-2.0`), and are excluded from `auto`, low-memory suggestions, and `task=` routing. Tier-2 `> 16 GB` checkpoints (such as `Strands 26B-A4B`) remain deferred to `M10` outside the active 16 GB-first catalog (`lightning_torch` is the PyTorch CUDA entry of the existing 4B `H2O-Lightning-4B v2.0.6` checkpoint for `>= 10 GB` CUDA GPUs). The decoder parameter count was computed from the loaded checkpoint (`sum(p.numel())`); its safetensors file stores bfloat16 weights, so float32 inference roughly doubles resident memory over the file size. Under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0), commercial use and redistribution are permitted subject to its conditions, including retaining applicable copyright, license, and notice material, identifying modifications, and respecting its patent and trademark provisions. An upstream model-card license declaration does not independently establish rights to every underlying training example. The repository does not relicense upstream datasets or promise legal clearance for a particular application.
 
 The pinned snapshots did not contain standalone LICENSE/NOTICE files when inspected; the model cards are retained during download. Before redistributing weights in another product, preserve their declared Apache license and applicable upstream notices. Updates to model identities require another license and serialization review.
 
@@ -38,11 +38,12 @@ decoder          c1899de289a04d12100db370d81485cdf75e47ca
 saif             3c0144179d34b8cdd4998fe6cb3b1daacc0013f1
 saif_torch       7ba150ddefb31046a7449d64793497e28cfede99
 qwen35           674aaa7240b91e8012fcad5d791b7dfe5ba90207
-lfm25            7ccafdb04c36936f4f1c4685198c6c9a40275932
+lfm25            7ccafdb04c36936f4f1c4685198c6c9a40275932  (deprecated; LFM-1.0)
 qwen35_4b        0e7ffd5c629ef7719d4cbc04069232580bfa9d9c
-lfm25_26b        04efa23776ce61ec34ec95ec34c859854c89542b
+lfm25_26b        04efa23776ce61ec34ec95ec34c859854c89542b  (deprecated; LFM-1.0)
 lightning        bc1df1f5d81834489f2c6ff1dc6cd2c02412d702
 lightning_torch  16910602afefc1ac381cc2a2e6f4fd51856b8ac4
+lightning_vision bc1df1f5d81834489f2c6ff1dc6cd2c02412d702
 ```
 
 `lightning` is a 4-bit MLX conversion (`affine`, `bits=4`, `group_size=64`,
