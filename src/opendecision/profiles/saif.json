@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "method": "temperature_scaling",
+  "temperature": 0.8180333105055467,
+  "temperatures": {
+    "2": 1.024083992020924,
+    "4": 0.7399736410918473,
+    "12": 0.5201172493403328
+  },
+  "backend": "saif",
+  "model": "Ggabc/saif-2b-r3-mlx-4bit",
+  "revision": "3c0144179d34b8cdd4998fe6cb3b1daacc0013f1",
+  "template": "default",
+  "task_family": "objective_agent_control",
+  "max_length": 8192,
+  "precision": "q4",
+  "dataset_sha256": "914ad6aaac290b4ba10ef5d40abd5a41b30e0cfe5cd0e3942c0ecdc46c28bfd3",
+  "split": "calibration",
+  "sample_count": 3372,
+  "choice_count_min": 2,
+  "choice_count_max": 12,
+  "nll_before": 0.17422913068921655,
+  "nll_after": 0.16116041434666065,
+  "created_at": "2026-12-30T06:17:17.885320+00:00"
+}

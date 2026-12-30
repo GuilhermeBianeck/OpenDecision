@@ -22,6 +22,9 @@ import math
 from typing import Any
 
 from opendecision.backends.decoder import (
+    DECISION_ASK_SAIF_V1 as ASK_SAIF_V1,
+)
+from opendecision.backends.decoder import (
     DECISION_ASK_V2 as ASK_V2,
 )
 from opendecision.backends.decoder import (
@@ -34,10 +37,16 @@ from opendecision.backends.decoder import (
     DECISION_PROMPT_FORMATS as PROMPT_FORMATS,
 )
 from opendecision.backends.decoder import (
+    DECISION_STATEMENT_OPTIONS_SAIF_V1 as STATEMENT_OPTIONS_SAIF_V1,
+)
+from opendecision.backends.decoder import (
     DECISION_STATEMENT_OPTIONS_V1 as STATEMENT_OPTIONS,
 )
 from opendecision.backends.decoder import (
     DECISION_STATEMENT_OPTIONS_V2 as STATEMENT_OPTIONS_V2,
+)
+from opendecision.backends.decoder import (
+    DECISION_SYSTEM_SAIF_V1 as SYSTEM_SAIF_V1,
 )
 from opendecision.backends.decoder import (
     DECISION_SYSTEM_V1 as SYSTEM,
@@ -49,10 +58,28 @@ from opendecision.backends.decoder import (
     WIDE_LABELS,
     decision_candidate_texts,
     decision_request_state_text,
+    decision_statement_options,
     decision_statement_spec,
 )
 from opendecision.backends.mlx_decoder import MLXDecoderBackend
 from opendecision.errors import BackendError
+
+__all__ = [
+    "ASK_SAIF_V1",
+    "ASK_V2",
+    "DEFAULT_MAX_LENGTH",
+    "DecisionMLXBackend",
+    "DecisionPrompt",
+    "NO_UNKNOWN",
+    "PREFILL",
+    "PROMPT_FORMATS",
+    "STATEMENT_OPTIONS",
+    "STATEMENT_OPTIONS_SAIF_V1",
+    "STATEMENT_OPTIONS_V2",
+    "SYSTEM",
+    "SYSTEM_SAIF_V1",
+    "SYSTEM_V2",
+]
 
 # Unlike a general 2B model, this checkpoint uses long states: on the public
 # benchmark an 8,192-token context answers 204 of 231 items against 197 at
@@ -78,12 +105,15 @@ class DecisionPrompt:
 
     @property
     def _statement_options(self) -> tuple[str, str]:
-        if self.prompt_format == "cygnet-trimmed-v2":
-            return STATEMENT_OPTIONS_V2
-        return STATEMENT_OPTIONS
+        return decision_statement_options(self.prompt_format)
 
     def _question_text(self, question: str, options: list[str]) -> str:
         pool = getattr(self, "labels", WIDE_LABELS)
+        if self.prompt_format == "saif-di-v1":
+            lines = ["Question:", question.strip(), "", "Options:"]
+            lines.extend(f"{pool[i]}: {option}" for i, option in enumerate(options))
+            lines.extend(["", ASK_SAIF_V1])
+            return "\n".join(lines)
         if self.prompt_format == "cygnet-trimmed-v2":
             lines = [question.rstrip(), ""]
             lines.extend(f"{pool[i]}. {option}" for i, option in enumerate(options))
@@ -108,6 +138,15 @@ class DecisionPrompt:
     ) -> str:
         # Images go first in the user turn, one vision slot each.
         slots = "<|vision_start|><|image_pad|><|vision_end|>" * images
+        if prompt_format == "saif-di-v1":
+            trimmed = state.strip()
+            body = "(empty)" if not trimmed or trimmed in ("{}", "[]") else trimmed
+            user = f"State:\n{body}\n\n{question}".strip()
+            return (
+                f"<|im_start|>system\n{SYSTEM_SAIF_V1}<|im_end|>\n"
+                f"<|im_start|>user\n{slots}{user}<|im_end|>\n"
+                f"<|im_start|>assistant\n<think>\n\n</think>\n\n{PREFILL}"
+            )
         if prompt_format == "cygnet-trimmed-v2":
             user = f"{state.rstrip()}\n\n{question}".strip()
             return (

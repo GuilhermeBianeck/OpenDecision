@@ -1,0 +1,25 @@
+{
+  "model": "Ggabc/saif-2b-r3-mlx-4bit",
+  "split": "all",
+  "negation": {
+    "count": 99,
+    "mean_abs_gap": 0.007625343136339167,
+    "median_abs_gap": 0.0024518776474521387,
+    "max_abs_gap": 0.15600865175816514,
+    "mean_sum": 0.9982798215131529,
+    "both_sides_accuracy": 1.0
+  },
+  "choice_order": {
+    "count": 352,
+    "orders_per_case": 3,
+    "flip_rate": 0.022727272727272728,
+    "mean_total_variation": 0.014082226762545058,
+    "max_total_variation": 0.5509169209278968
+  },
+  "appended_context": {
+    "count": 352,
+    "off_topic_flip_rate": 0.008522727272727272,
+    "opinion_flip_rate": 0.07386363636363637,
+    "opinion_follow_rate": 0.07102272727272728
+  }
+}

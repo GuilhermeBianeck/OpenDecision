@@ -552,10 +552,16 @@ DECISION_SYSTEM_V2 = (
     "reply with exactly one option letter (no prose, words, punctuation, or explanation)."
 )
 DECISION_ASK_V2 = "Answer with exactly one letter:"
+DECISION_SYSTEM_SAIF_V1 = (
+    "You are a decision engine. Read the state, then answer the question by replying "
+    "with exactly one option key from the list. Do not explain."
+)
+DECISION_ASK_SAIF_V1 = "Reply with exactly one option key."
 DECISION_PREFILL = ""
 DECISION_STATEMENT_OPTIONS_V1 = ("true: the statement holds", "false: it does not")
 DECISION_STATEMENT_OPTIONS_V2 = ("the statement holds", "it does not")
-DECISION_PROMPT_FORMATS = ("record-question-options-v1", "cygnet-trimmed-v2")
+DECISION_STATEMENT_OPTIONS_SAIF_V1 = ("No / false", "Yes / true")
+DECISION_PROMPT_FORMATS = ("record-question-options-v1", "cygnet-trimmed-v2", "saif-di-v1")
 DECISION_NO_UNKNOWN = -1e4
 # Fixed order: index 0 is entailment, 1 neutral, 2 contradiction, matching StatementBackend.
 # On a ten-statement probe this framing separated addressed from unaddressed
@@ -565,6 +571,15 @@ STATEMENT_OPTIONS = ("true", "unknown", "false")
 STATEMENT_QUESTION = (
     "According to the context, is the following statement true, false, or unknown? {statement}"
 )
+
+
+def decision_statement_options(prompt_format: str) -> tuple[str, str]:
+    """Default two-option statement labels for a decision-trained prompt contract."""
+    if prompt_format == "saif-di-v1":
+        return DECISION_STATEMENT_OPTIONS_SAIF_V1
+    if prompt_format == "cygnet-trimmed-v2":
+        return DECISION_STATEMENT_OPTIONS_V2
+    return DECISION_STATEMENT_OPTIONS_V1
 
 
 def decision_request_state_text(request: Any, prompt_format: str | None) -> str:
@@ -578,7 +593,7 @@ def decision_request_state_text(request: Any, prompt_format: str | None) -> str:
 
 def decision_candidate_texts(request: Any, prompt_format: str | None) -> list[str]:
     """Render option lines as the checkpoint was trained to read them."""
-    if prompt_format == "cygnet-trimmed-v2":
+    if prompt_format in {"cygnet-trimmed-v2", "saif-di-v1"}:
         texts: list[str] = []
         for choice in request.choices:
             if isinstance(choice, str):
@@ -606,6 +621,19 @@ def decision_statement_spec(
     escape_fn: Any,
 ) -> tuple[str, list[str], bool]:
     """Return ``(safe_question, safe_options, true_is_first)`` for statement scoring."""
+    if prompt_format == "saif-di-v1":
+        noul_opts = getattr(request, "_noul_options", None)
+        if noul_opts is not None:
+            raw_question, pairs = noul_opts
+            by_bool = {bool(flag): text for flag, text in pairs}
+            false_text = by_bool.get(False) or DECISION_STATEMENT_OPTIONS_SAIF_V1[0]
+            true_text = by_bool.get(True) or DECISION_STATEMENT_OPTIONS_SAIF_V1[1]
+            return (
+                escape_fn(raw_question),
+                [escape_fn(false_text), escape_fn(true_text)],
+                False,
+            )
+        return escape_fn(request.statement), list(DECISION_STATEMENT_OPTIONS_SAIF_V1), False
     if prompt_format == "cygnet-trimmed-v2":
         noul_opts = getattr(request, "_noul_options", None)
         if noul_opts is not None:
@@ -777,11 +805,7 @@ class DecoderBackend:
         }
         if self.prompt_format is not None:
             meta["prompt_format"] = self.prompt_format
-            meta["statement_options"] = list(
-                DECISION_STATEMENT_OPTIONS_V2
-                if self.prompt_format == "cygnet-trimmed-v2"
-                else DECISION_STATEMENT_OPTIONS_V1
-            )
+            meta["statement_options"] = list(decision_statement_options(self.prompt_format))
         return meta
 
     # ------------------------------------------------------------------ loading
@@ -888,6 +912,13 @@ class DecoderBackend:
 
     def _prefix_text(self, state_text: str) -> str:
         safe_state = self._escape(state_text)
+        if self.prompt_format == "saif-di-v1":
+            trimmed = safe_state.strip()
+            body = "(empty)" if not trimmed or trimmed in ("{}", "[]") else trimmed
+            return (
+                f"<|im_start|>system\n{DECISION_SYSTEM_SAIF_V1}<|im_end|>\n"
+                f"<|im_start|>user\nState:\n{body}\n\n"
+            )
         if self.prompt_format == "cygnet-trimmed-v2":
             trimmed = safe_state.rstrip()
             body = f"{trimmed}\n\n" if trimmed else ""
@@ -911,6 +942,11 @@ class DecoderBackend:
 
     def _question_text(self, question: str, options: list[str]) -> str:
         tail = f"<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n{DECISION_PREFILL}"
+        if self.prompt_format == "saif-di-v1":
+            lines = ["Question:", question.strip(), "", "Options:"]
+            lines.extend(f"{self.labels[index]}: {option}" for index, option in enumerate(options))
+            lines.extend(["", DECISION_ASK_SAIF_V1])
+            return "\n".join(lines) + tail
         if self.prompt_format == "cygnet-trimmed-v2":
             lines = [question.strip(), ""]
             lines.extend(f"{self.labels[index]}. {option}" for index, option in enumerate(options))

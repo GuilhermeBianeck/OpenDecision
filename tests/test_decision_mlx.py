@@ -191,6 +191,92 @@ def test_cygnet_trimmed_v2_statements_and_score_rubrics(monkeypatch):
     assert v1.metadata["statement_options"] == list(STATEMENT_OPTIONS)
 
 
+def test_saif_di_v1_prompt_contract_and_false_first_statements(monkeypatch):
+    from opendecision.backends.decision_mlx import (
+        ASK_SAIF_V1,
+        STATEMENT_OPTIONS_SAIF_V1,
+        SYSTEM_SAIF_V1,
+    )
+
+    saif = create_backend("saif")
+    assert isinstance(saif, DecisionMLXBackend)
+    assert saif.prompt_format == "saif-di-v1"
+    assert saif.two_way is True
+    assert saif.metadata["prompt_format"] == "saif-di-v1"
+    assert saif.metadata["statement_options"] == list(STATEMENT_OPTIONS_SAIF_V1)
+    saif._tokenizer = Characters()
+
+    req = DecisionRequest(
+        state={"ticket": "dup charge"},
+        question="Which team?",
+        choices=["sales", ChoiceOption(label="billing", description="charges and refunds")],
+    )
+    opts = saif._candidates(req)
+    assert opts == ["sales", "charges and refunds"]
+    q_text = saif._question_text("Which team?", opts)
+    assert q_text == (
+        f"Question:\nWhich team?\n\nOptions:\nA: sales\nB: charges and refunds\n\n{ASK_SAIF_V1}"
+    )
+    full = "".join(map(chr, saif._prompt_ids(saif._request_state_text(req), q_text)))
+    assert full == (
+        f"<|im_start|>system\n{SYSTEM_SAIF_V1}<|im_end|>\n"
+        f"<|im_start|>user\nState:\nticket: dup charge\n\n{q_text}<|im_end|>\n"
+        f"<|im_start|>assistant\n<think>\n\n</think>\n\n{PREFILL}"
+    )
+    empty_prompt = "".join(map(chr, saif._prompt_ids("", q_text)))
+    assert "<|im_start|>user\nState:\n(empty)\n\nQuestion:\n" in empty_prompt
+
+    # Verify byte-for-byte prompt match with PyTorch saif_torch DecoderBackend:
+    pt = create_backend("saif_torch", device="cpu")
+    pt._tokenizer = Characters()
+    assert (
+        pt._prefix_text(pt._request_state_text(req)) + pt._question_text("Which team?", opts)
+        == full
+    )
+
+    # Verify false-first statement scoring ("A: No / false", "B: Yes / true"):
+    monkeypatch.setattr(saif, "load", lambda: None)
+    seen: list[tuple[str, list[str]]] = []
+
+    def run_group(state_text, suffixes):
+        seen.append((state_text, list(suffixes)))
+        # Option A (false) gets -3.0, Option B (true) gets -0.05 -> statement is true!
+        return [[-3.0, -0.05] for _ in suffixes]
+
+    monkeypatch.setattr(saif, "_run_group", run_group)
+    engine = DecisionModel(backend=saif, calibration=False)
+    res = engine.boolean(state="Invoice #10 is paid.", question="The invoice is paid.")
+    assert res.value is True and res.probability > 0.9
+    assert seen[-1] == (
+        "Invoice #10 is paid.",
+        [
+            f"Question:\nThe invoice is paid.\n\nOptions:\nA: No / false\nB: Yes / true\n\n{ASK_SAIF_V1}"
+        ],
+    )
+    # /v1/systemone noul with caller criteria maps false -> A and true -> B regardless of input key order:
+    s1 = engine.systemone(
+        {
+            "state": "Receipt attached.",
+            "model": "saif",
+            "questions": {
+                "ok": {
+                    "type": "noul",
+                    "instructions": "Refund allowed?",
+                    "criteria": {"true": "Receipt present.", "false": "Receipt missing."},
+                }
+            },
+        }
+    )
+    assert s1.answers["ok"].noul > 0.9
+    assert seen[-1] == (
+        "Receipt attached.",
+        [
+            "Question:\nRefund allowed?\n\nOptions:\nA: Receipt missing.\n"
+            f"B: Receipt present.\n\n{ASK_SAIF_V1}"
+        ],
+    )
+
+
 def test_statements_are_true_or_false_questions(backend, monkeypatch):
     seen = []
     monkeypatch.setattr(backend, "load", lambda: None)

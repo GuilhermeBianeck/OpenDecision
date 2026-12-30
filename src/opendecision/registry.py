@@ -46,20 +46,23 @@ DOWNLOAD_PATTERNS = [
 def default_model(device: str = "auto") -> str:
     """The model ``auto`` resolves to on this machine.
 
-    Apple silicon gets ``lightning``, the decision-trained 4B model: 204 of the
-    231 public benchmark items against 139 for ``qwen35``, and 0.940 objective
-    accuracy on the committed test split against 0.799. When free memory cannot
-    hold it, ``auto`` falls back to ``qwen35`` rather than refusing to start.
-    Every other platform keeps the portable baseline, which needs no MLX runtime.
+    Apple silicon gets ``lightning``, the decision-trained 4B model: 208 of the
+    231 public benchmark items and 0.946 objective accuracy on the committed
+    test split. When free memory cannot hold it, ``auto`` falls back to ``saif``
+    (pure-text Apache-2.0 2B decision merge, 2.42 GB peak) and then to ``base``
+    or ``tiny`` rather than refusing to start. Every other platform keeps the
+    portable baseline, which needs no MLX runtime.
     """
     apple = platform.system() == "Darwin" and platform.machine() == "arm64"
     if not (apple and device in {"auto", "mps"}):
         return "base"
-    try:
-        check_memory(MODEL_SPECS["lightning"])
-    except BackendError:
-        return "qwen35"
-    return "lightning"
+    for candidate in ("lightning", "saif", "base"):
+        try:
+            check_memory(MODEL_SPECS[candidate])
+            return candidate
+        except BackendError:
+            continue
+    return "tiny"
 
 
 def _resolve_name(name: str, device: str = "auto") -> str:
@@ -72,15 +75,19 @@ def _resolve_name(name: str, device: str = "auto") -> str:
         "qwen3.5": "qwen35",
         "lfm": "lfm25",
         "h2o": "lightning",
+        "saif-2b": "saif",
+        "saif-2b-r3": "saif",
+        "saif-torch": "saif_torch",
     }
     if name == "auto":
         return default_model(device)
     resolved = aliases.get(name, name)
+    if resolved == "saif" and device in {"cuda", "cpu"}:
+        return "saif_torch"
     if resolved not in {*MODEL_SPECS, "demo", "onnx"}:
         raise BackendError(
-            f"Unknown model {name!r}. Choose tiny, base, smart, multilingual, decoder, qwen35, lfm25, "
-            "lightning, lightning_vision, "
-            "demo, or onnx."
+            f"Unknown model {name!r}. Choose tiny, base, smart, multilingual, decoder, "
+            "saif, saif_torch, qwen35, lfm25, lightning, lightning_vision, demo, or onnx."
         )
     return resolved
 
@@ -124,11 +131,11 @@ DECODERS = frozenset(
 
 
 def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> DecisionBackend:
-    """Construct a lazy backend; auto prefers Qwen3.5 on Apple silicon."""
+    """Construct a lazy backend; auto prefers lightning (or saif) on Apple silicon."""
     if name == "auto":
         resolved = default_model(device)
     else:
-        resolved = _resolve_name(name)
+        resolved = _resolve_name(name, device)
     if kwargs.get("permutations", 1) != 1 and resolved not in DECODERS:
         raise BackendError(
             f"Order averaging applies to decoder backends ({', '.join(sorted(DECODERS))}); "
@@ -152,15 +159,17 @@ def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> D
                 opts.pop(key, None)
         return opts
 
-    if resolved == "decoder":
+    if resolved in {"decoder", "saif_torch"}:
         from opendecision.backends.decoder import DecoderBackend
 
-        return DecoderBackend(**_spec_options("decoder", kwargs), device=device, **kwargs)
+        if resolved == "saif_torch" and kwargs.get("max_length") is None:
+            kwargs = {**kwargs, "max_length": 8192}
+        return DecoderBackend(**_spec_options(resolved, kwargs), device=device, **kwargs)
     if resolved == "lightning_vision":
         from opendecision.backends.vision_mlx import VisionDecisionBackend
 
         return VisionDecisionBackend(**_spec_options(resolved, kwargs), device=device, **kwargs)
-    if resolved == "lightning":
+    if resolved in {"lightning", "saif"}:
         from opendecision.backends.decision_mlx import DecisionMLXBackend
 
         return DecisionMLXBackend(**_spec_options(resolved, kwargs), device=device, **kwargs)

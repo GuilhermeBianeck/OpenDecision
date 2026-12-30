@@ -51,6 +51,43 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "context_limit": 32768,
         "description": "Qwen3 0.6B decoder; encodes each state once and reads option letters.",
     },
+    "saif": {
+        "name": "saif",
+        "model_id": "Ggabc/saif-2b-r3-mlx-4bit",
+        "revision": "3c0144179d34b8cdd4998fe6cb3b1daacc0013f1",
+        "family": "decision-mlx",
+        "license": "Apache-2.0",
+        "parameters": 2_000_000_000,
+        "weights_bytes": 1_059_405_200,
+        # Peak Metal memory measured up to the full 16,384-token context (2.17 GB at 4k two-way,
+        # 2.31 GB at 8k default prefill, 2.41 GB at 16k prefill).
+        "memory_bytes": 2_420_000_000,
+        "context_limit": 16384,
+        "two_way": True,
+        "prompt_format": "saif-di-v1",
+        "description": (
+            "Saif 2B r3, a pure-text Apache-2.0 decision-merged Qwen3.5 2B, MLX affine Q4; "
+            "low-memory Apple-silicon auto fallback."
+        ),
+    },
+    "saif_torch": {
+        "name": "saif_torch",
+        "model_id": "GyrTech/saif-2b-r3",
+        "revision": "7ba150ddefb31046a7449d64793497e28cfede99",
+        "family": "decoder",
+        "license": "Apache-2.0",
+        "parameters": 2_000_000_000,
+        "weights_bytes": 3_763_687_248,
+        # Peak bf16 GPU memory across 4,096-token two-way and 8,192-token prefill prompts.
+        "memory_bytes": 4_700_000_000,
+        "context_limit": 32768,
+        "two_way": True,
+        "prompt_format": "saif-di-v1",
+        "description": (
+            "Saif 2B r3, pure-text Apache-2.0 decision-merged Qwen3.5 2B (PyTorch bf16/fp32); "
+            "5-8 GB CUDA decision backend."
+        ),
+    },
     "qwen35": {
         "name": "qwen35",
         "model_id": "mlx-community/Qwen3.5-2B-4bit",

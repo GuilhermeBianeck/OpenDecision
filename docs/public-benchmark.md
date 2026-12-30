@@ -23,7 +23,7 @@ results on those 231 items. Reports with every prediction are in
 
 ## Results
 
-`qwen35`, the general 2B backend and the Apple-silicon fallback, with its
+`qwen35`, the general 2B backend (retained as an explicit alias), with its
 default 2,048-token context:
 
 | Tier | Correct | Accuracy | Chance | Chance-corrected | ECE | p50 | p95 |
@@ -36,6 +36,18 @@ default 2,048-token context:
 The same backend with `--max-length 8192`, so that no hard-tier state is
 truncated, scores 137 / 231 (59.3 %): hard drops to 39 / 111 and its p50 rises
 to 799 ms. Truncation is not what limits the hard tier.
+
+`saif` (`Ggabc/saif-2b-r3-mlx-4bit`), the pure-text Apache-2.0 decision-merged
+2B backend and the low-memory Apple-silicon `auto` fallback (`two_way=True`,
+`saif-di-v1`), at its default 8,192-token context and without a calibration
+profile ([`benchmarks/reports/public/saif.json`](../benchmarks/reports/public/saif.json)):
+
+| Tier | Correct | Accuracy | Chance-corrected | ECE | p50 | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| original | 71 / 72 | 98.6 % | 98.0 % | 0.031 | 44 ms | 47 ms |
+| easy | 48 / 48 | 100 % | 100 % | 0.005 | 37 ms | 45 ms |
+| hard | 70 / 111 | 63.1 % | 44.4 % | 0.131 | 163 ms | 1,038 ms |
+| **all** | **189 / 231** | **81.8 %** | **73.4 %** | **0.055** | **47 ms** | **789 ms** |
 
 `lightning` (`Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit`, `v2.0.6`), the
 decision-trained 4B backend and the Apple-silicon default (`two_way=True`,
@@ -72,11 +84,16 @@ Peak Metal memory at `4,096` tokens (two-way) was `4.21 GB` (`4.12 GB` at
   pass does not do this arithmetic and rule-chaining.
 - Giving it the whole state does not help, so the remedy is a stronger
   decision-trained checkpoint, not a longer context.
-- `lightning` (`v2.0.6`) is that checkpoint. It clears the 89.2 % (`206 / 231`)
-  upgrade bar with **90.0 % (`208 / 231`)**, answers **70.1 %** of the hard
-  tier above chance where `qwen35` answers 5 %, gains **+7 items** (`208` vs
-  `201`) from two-way full attention over causal reading, and keeps a warm
-  median of `109 ms`.
+- `saif` replaces `qwen35` as the low-memory Apple-silicon `auto` fallback: in
+  a `1.06 GB` pure-text 4-bit checkpoint (`2.17 GB` peak Metal memory at
+  `4,096` tokens, `2.31 GB` at `8,192`, `2.41 GB` at `16,384`), it lifts
+  accuracy from `139 / 231` (`60.2 %`) to **`189 / 231` (`81.8 %`)**, cuts ECE
+  from `0.177` to **`0.055`**, and lowers median server latency to **`47 ms`**.
+- `lightning` (`v2.0.6`) is the full 4B Apple-silicon default. It clears the
+  89.2 % (`206 / 231`) upgrade bar with **90.0 % (`208 / 231`)**, answers
+  **70.1 %** of the hard tier above chance where `qwen35` answers 5 %, gains
+  **+7 items** (`208` vs `201`) from two-way full attention over causal reading,
+  and keeps a warm median of `109 ms`.
 
 A partial run of `qwen35_4b` (56 / 72, 48 / 48 and 38 of the first 87 hard
 items) was stopped when the MLX buffer cache grew past what a 16 GB machine
@@ -109,6 +126,9 @@ or `logits_to_keep=1`) is projected to vocabulary logits.
   - `qwen35` (`mlx-community/Qwen3.5-2B-4bit`): startup probe `38.2 ms` cold
     (`22.5 ms` warm, `max |Δlogit| = 3.84`), `2.17 GB` peak Metal memory at
     `4,096` tokens.
+  - `saif` (`Ggabc/saif-2b-r3-mlx-4bit`, pure-text 2B): `max |Δlogit| = 0.66`,
+    `2.17 GB` peak Metal memory at `4,096` tokens (`2.31 GB` at `8,192` tokens,
+    `2.41 GB` at `16,384` tokens, within the `2.60 GB` fallback budget).
   - `lightning` (`Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit`, `v2.0.6`): startup
     probe `73.3 ms` cold (`49.1 ms` warm, `max |Δlogit| = 1.08`), `4.21 GB`
     peak Metal memory at `4,096` tokens (`4.12 GB` at `8,192` tokens, within

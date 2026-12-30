@@ -9,6 +9,8 @@ Verified against the upstream Hugging Face model cards, configs, and Hub file me
 | `smart` | [Skywork/Skywork-Reward-V2-Qwen3-0.6B](https://huggingface.co/Skywork/Skywork-Reward-V2-Qwen3-0.6B/blob/8c14a4e9e6321deaf572544339b16b8d6bbe8886/README.md) | Apache-2.0 | 1,192,137,232 bytes | 596,050,944 |
 | `multilingual` | [BAAI/bge-reranker-v2-m3](https://huggingface.co/BAAI/bge-reranker-v2-m3/blob/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e/README.md) | Apache-2.0 | 2,271,071,852 bytes | 567,755,777 |
 | `decoder` | [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B/blob/c1899de289a04d12100db370d81485cdf75e47ca/README.md) | Apache-2.0 | 1,503,300,328 bytes | 596,049,920 |
+| `saif` | [Ggabc/saif-2b-r3-mlx-4bit](https://huggingface.co/Ggabc/saif-2b-r3-mlx-4bit/tree/3c0144179d34b8cdd4998fe6cb3b1daacc0013f1) | Apache-2.0 | 1,059,405,200 bytes | 2B |
+| `saif_torch` | [GyrTech/saif-2b-r3](https://huggingface.co/GyrTech/saif-2b-r3/tree/7ba150ddefb31046a7449d64793497e28cfede99) | Apache-2.0 | 3,763,687,248 bytes | 2B |
 | `qwen35` | [mlx-community/Qwen3.5-2B-4bit](https://huggingface.co/mlx-community/Qwen3.5-2B-4bit/tree/674aaa7240b91e8012fcad5d791b7dfe5ba90207) | Apache-2.0 | 1,722,271,785 bytes | 2B |
 | `lfm25` | [LiquidAI/LFM2.5-1.2B-Instruct-MLX-4bit](https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-MLX-4bit/tree/7ccafdb04c36936f4f1c4685198c6c9a40275932) | LFM-1.0 | 658,540,250 bytes | 1.2B |
 | `qwen35_4b` | [mlx-community/Qwen3.5-4B-4bit](https://huggingface.co/mlx-community/Qwen3.5-4B-4bit/tree/0e7ffd5c629ef7719d4cbc04069232580bfa9d9c) | Apache-2.0 | 3,034,300,695 bytes | 4B |
@@ -30,6 +32,8 @@ base          de4ab7e77845098b7fab7f6ab9d370ddff27b19c
 smart         8c14a4e9e6321deaf572544339b16b8d6bbe8886
 multilingual  953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e
 decoder       c1899de289a04d12100db370d81485cdf75e47ca
+saif          3c0144179d34b8cdd4998fe6cb3b1daacc0013f1
+saif_torch    7ba150ddefb31046a7449d64793497e28cfede99
 qwen35        674aaa7240b91e8012fcad5d791b7dfe5ba90207
 lfm25         7ccafdb04c36936f4f1c4685198c6c9a40275932
 qwen35_4b     0e7ffd5c629ef7719d4cbc04069232580bfa9d9c
@@ -53,9 +57,25 @@ Python code files; `pull` and offline loading enforce the same file allow-list.
 `lightning_vision` is the same pinned snapshot, loaded through `mlx-vlm` with
 its `bfloat16` vision tower preserved.
 
+`saif` is a 4-bit MLX conversion (`affine`, `bits=4`, `group_size=64`,
+96-group hybrid activation-aware weight quantization across all 24 pure-text
+`GatedDeltaNet` + full-attention + `SwiGLU` layers) of
+[GyrTech/saif-2b-r3](https://huggingface.co/GyrTech/saif-2b-r3/tree/7ba150ddefb31046a7449d64793497e28cfede99)
+(`7ba150ddefb31046a7449d64793497e28cfede99`, Apache-2.0), a pure-text
+`Qwen3_5ForCausalLM` task-vector merge of Apache-2.0 decision checkpoints on
+`Qwen/Qwen3.5-2B` credited in its upstream `NOTICE` (`t-tech/T-Decision-1-2B`,
+`vllm-sr/d3.1-nano`, `apertixai/cerno-2b-v1.0`,
+`Valen-Team/Valen-Decision-1.5-2B`, `yabel/stealth-sheep-2b-release`). The
+conversion is not affiliated with the Saif authors and ships weights-only
+safetensors (`1,059,405,200` bytes), the verbatim upstream `tokenizer.json`
+(`sha256: 5f9e4d4901a9...`), JSON/Jinja configuration, and upstream `LICENSE`
+and `NOTICE`, with zero Python code files. `saif_torch` pins the upstream
+`bfloat16` `GyrTech/saif-2b-r3` safetensors (`3,763,687,248` bytes) for
+5–8 GB CUDA GPUs and PyTorch runtimes (`DecisionModel("saif", device="cuda")`).
+
 `opendecision pull <alias>` explicitly downloads the pinned safetensors weights, tokenizer files, configuration, and available license/model-card files into the standard Hugging Face cache. It then loads the checkpoint and runs a public smoke input. The report includes the revision, declared license, unique snapshot file bytes, scores, device, and runtime precision. A successful smoke test verifies inference plumbing; it makes no decision-quality claim.
 
-Normal inference uses `local_files_only=True`, `trust_remote_code=False`, and `use_safetensors=True`. It never silently downloads a model or loads upstream Python modules or pickle weights. `auto` selects `lightning` on Apple silicon when the device is `auto` or `mps` and free memory holds it, `qwen35` there otherwise, and the portable base model elsewhere; it never downloads a fallback. Missing cached weights produce an explicit pull instruction.
+Normal inference uses `local_files_only=True`, `trust_remote_code=False`, and `use_safetensors=True`. It never silently downloads a model or loads upstream Python modules or pickle weights. `auto` selects `lightning` on Apple silicon when the device is `auto` or `mps` and free memory holds it, `saif` there when free memory fits `2.42 GB` peak instead of `lightning`'s `4.21 GB`, `base` or `tiny` below that, and the portable base model elsewhere; it never downloads a fallback. Missing cached weights produce an explicit pull instruction.
 
 ## Scoring and serialization
 
@@ -72,6 +92,7 @@ Measured on the reference machine (MPS, float32, warm, one `choose` per cell): t
 All adapters flatten candidates across requests into real tensor batches and return raw scores. Neither these scores nor a softmax of them are calibrated correctness probabilities. NLI entailment, learned preference, and retrieval relevance are different objectives; adapting them to arbitrary decisions requires evaluation.
 
 - **lightning:** reproduce the Cygnet v2 trimmed prompt contract (`"cygnet-trimmed-v2"`) that `h2oai/h2o-lightning-4b` `v2.0.6` was trained on. A fixed system turn (`"You are a calibration engine: given a state, a question and lettered options, reply with exactly one option letter (no prose, words, punctuation, or explanation)."`), then one user turn holding the state (plain string verbatim, structured records/lists as compact JSON), a blank line, the question, a blank line, one `<label>. <criterion>` line per option across the 255-label trained pool (`A`–`Z`, `a`–`z`, 23 Greek letters, and 180 single-token BPE subwords), a blank line, `"Answer with exactly one letter:"`, and an assistant turn ending in an empty `<think>\n\n</think>\n\n` block with empty prefill. Prompts up to `4,096` tokens run internal two-way full attention (`two_way=True`: unmasked `self_attn` layers interleaved with causal `GatedDeltaNet` recurrence), falling back to causal prefix caching above `4,096` tokens. The raw score of each option is the surface-variant `logsumexp` over that label's token-id group at the first output position. A boolean statement uses options `"the statement holds"` and `"it does not"` (or caller-supplied `/v1/systemone` `noul` criteria); it has no unknown slot, so `unsupported` is zero. The default context is 8,192 tokens. Legacy `"record-question-options-v1"` remains available for `v1.x` checkpoints.
+- **saif / saif_torch:** reproduce the Decision Index code-readout prompt contract (`"saif-di-v1"`) shipped with `GyrTech/saif-2b-r3`. A fixed system turn (`"You are a decision engine. Read the state, then answer the question by replying with exactly one option key from the list. Do not explain."`), then one user turn of `State:`, `Question:`, `Options:` (`<label>: <criterion>` across the 255 single-token option labels), and `"Reply with exactly one option key."`, followed by an assistant turn ending in `<think>\n\n</think>\n\n` (`enable_thinking=False`). Prompts up to `4,096` tokens run internal two-way full attention (`two_way=True`), falling back to causal prefix caching above `4,096` tokens. Boolean statements map `A: No / false` and `B: Yes / true` (with polarity restored to `[true, -1e4, false]`), matching the upstream Meteor/Saif `noul` layout. The default context is 8,192 tokens.
 
 The other MLX candidates are opt-in Apple-silicon backends. They use the upstream
 tokenizer chat template, 4-bit affine weights, and a native MLX cache. They are

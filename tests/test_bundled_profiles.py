@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from opendecision import DecisionModel
+from opendecision.backends.catalog import MODEL_SPECS
 from opendecision.calibration import BUNDLED_PROFILES, CalibrationProfile
 from opendecision.cli import _profile
 
@@ -13,6 +14,21 @@ def test_lightning_ships_a_profile_and_uses_it_by_default():
     model = DecisionModel("lightning")
     assert model.calibration is not None
     assert model.calibration.temperatures == profile.temperatures
+
+
+def test_saif_ships_a_profile_and_uses_it_by_default():
+    profile = CalibrationProfile.load(BUNDLED_PROFILES / "saif.json")
+    spec = MODEL_SPECS["saif"]
+    assert profile.backend == "saif"
+    assert profile.model == spec["model_id"]
+    assert profile.revision == spec["revision"]
+    assert profile.max_length == 8192
+    assert profile.precision == "q4"
+    model = DecisionModel("saif")
+    assert model.calibration is not None
+    assert model.calibration.temperatures == profile.temperatures
+    assert DecisionModel("saif", max_length=2048).calibration is None
+    assert DecisionModel("saif", calibration=False).calibration is None
 
 
 def test_a_different_context_or_an_explicit_opt_out_runs_uncalibrated():

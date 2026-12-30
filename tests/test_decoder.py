@@ -219,6 +219,16 @@ def test_decoder_supports_cygnet_trimmed_v2_and_legacy_v1_prompt_formats():
     assert v1._candidates(req) == ["sales: sales", "billing: best refunds team"]
     assert "A) sales: sales" in v1._question_text("Which team?", v1._candidates(req))
 
+    # Saif Decision Index v1 (colon code labels + false-first No/false vs Yes/true statements)
+    from opendecision.backends.decoder import DECISION_STATEMENT_OPTIONS_SAIF_V1
+
+    saif_dec = fake_backend(prompt_format="saif-di-v1")
+    assert saif_dec.metadata["prompt_format"] == "saif-di-v1"
+    assert saif_dec.metadata["statement_options"] == list(DECISION_STATEMENT_OPTIONS_SAIF_V1)
+    assert saif_dec._candidates(req) == ["sales", "best refunds team"]
+    q_saif = saif_dec._question_text("Which team?", saif_dec._candidates(req))
+    assert "A: sales\nB: best refunds team\n\nReply with exactly one option key." in q_saif
+
 
 def _save_tiny_qwen35_conditional_checkpoint(tmp_path):
     torch = pytest.importorskip("torch")

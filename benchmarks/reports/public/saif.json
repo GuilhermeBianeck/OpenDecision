@@ -1,0 +1,2999 @@
+{
+  "label": "saif",
+  "notes": "opendecision serve --model saif --max-length 8192 (the backend default, two_way=True, saif-di-v1), Apple M5 16 GB, one request at a time, no calibration profile",
+  "harness_commit": "609a664e81f46e03731600bd7bd9f1b7a61257c5",
+  "tiers": {
+    "original": {
+      "items": 72,
+      "answered": 72,
+      "correct": 71,
+      "accuracy": 0.9861111111111112,
+      "chance": 0.3111111111111111,
+      "chance_corrected_accuracy": 0.9798387096774194,
+      "ece": 0.03133593961939586,
+      "brier": 0.029002159524042122,
+      "latency_ms": {
+        "p50": 43.99172944249585,
+        "p95": 46.80622896994464
+      }
+    },
+    "easy": {
+      "items": 48,
+      "answered": 48,
+      "correct": 48,
+      "accuracy": 1.0,
+      "chance": 0.284375,
+      "chance_corrected_accuracy": 1.0,
+      "ece": 0.0053875588377323425,
+      "brier": 0.00012575163600410136,
+      "latency_ms": {
+        "p50": 36.98491648538038,
+        "p95": 44.976522837532684
+      }
+    },
+    "hard": {
+      "items": 111,
+      "answered": 111,
+      "correct": 70,
+      "accuracy": 0.6306306306306306,
+      "chance": 0.33618618618618623,
+      "chance_corrected_accuracy": 0.4435648043429088,
+      "ece": 0.13066596231484823,
+      "brier": 0.4802877581877928,
+      "latency_ms": {
+        "p50": 162.52937505487353,
+        "p95": 1037.7365209860727
+      }
+    }
+  },
+  "item_sha256": {
+    "original": "5c2414edb3006b8bfcb70fda433f0f9ca015759433849f8d3104328a1f7c4180",
+    "easy": "231df3c2c8e88a1a8c137ebe85de96ba70fabd330849098ac7b3c52c70b7172b",
+    "hard": "89e9e6becb33ed88c1de7d42dcc87531b2fb64cfaef4e1986faf7c37b3f80ebb"
+  },
+  "model": "Ggabc/saif-2b-r3-mlx-4bit",
+  "overall": {
+    "items": 231,
+    "answered": 231,
+    "correct": 189,
+    "accuracy": 0.8181818181818182,
+    "chance": 0.31760461760461756,
+    "chance_corrected_accuracy": 0.7335588919433285,
+    "ece": 0.054553157394924105,
+    "brier": 0.23985338841170664,
+    "latency_ms": {
+      "p50": 46.908666961826384,
+      "p95": 788.5263960342854
+    }
+  },
+  "predictions": [
+    {
+      "id": "original-policy-01-0",
+      "tier": "original",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0015,
+        "no": 0.9985
+      },
+      "latency_ms": 55.7
+    },
+    {
+      "id": "original-policy-01-1",
+      "tier": "original",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0018,
+        "no": 0.9982
+      },
+      "latency_ms": 44.2
+    },
+    {
+      "id": "original-policy-02-0",
+      "tier": "original",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9941,
+        "no": 0.0059
+      },
+      "latency_ms": 43.6
+    },
+    {
+      "id": "original-policy-02-1",
+      "tier": "original",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9933,
+        "no": 0.0067
+      },
+      "latency_ms": 43.2
+    },
+    {
+      "id": "original-policy-03-0",
+      "tier": "original",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9355,
+        "no": 0.0645
+      },
+      "latency_ms": 44.4
+    },
+    {
+      "id": "original-policy-03-1",
+      "tier": "original",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9949,
+        "no": 0.0051
+      },
+      "latency_ms": 43.9
+    },
+    {
+      "id": "original-policy-04-0",
+      "tier": "original",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0042,
+        "no": 0.9958
+      },
+      "latency_ms": 44.6
+    },
+    {
+      "id": "original-policy-04-1",
+      "tier": "original",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0023,
+        "no": 0.9977
+      },
+      "latency_ms": 44.0
+    },
+    {
+      "id": "original-policy-05-0",
+      "tier": "original",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0101,
+        "no": 0.9899
+      },
+      "latency_ms": 45.2
+    },
+    {
+      "id": "original-policy-05-1",
+      "tier": "original",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0045,
+        "no": 0.9955
+      },
+      "latency_ms": 43.7
+    },
+    {
+      "id": "original-policy-06-0",
+      "tier": "original",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9668,
+        "no": 0.0332
+      },
+      "latency_ms": 45.3
+    },
+    {
+      "id": "original-policy-06-1",
+      "tier": "original",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9333,
+        "no": 0.0667
+      },
+      "latency_ms": 44.2
+    },
+    {
+      "id": "original-intent-01-0",
+      "tier": "original",
+      "predicted": "refund",
+      "correct": true,
+      "probabilities": {
+        "cancel": 0.0091,
+        "change_address": 0.0019,
+        "other": 0.0326,
+        "refund": 0.952,
+        "status": 0.0044
+      },
+      "latency_ms": 44.0
+    },
+    {
+      "id": "original-intent-01-1",
+      "tier": "original",
+      "predicted": "refund",
+      "correct": true,
+      "probabilities": {
+        "cancel": 0.0079,
+        "change_address": 0.0018,
+        "other": 0.036,
+        "refund": 0.9499,
+        "status": 0.0044
+      },
+      "latency_ms": 44.6
+    },
+    {
+      "id": "original-intent-02-0",
+      "tier": "original",
+      "predicted": "status",
+      "correct": true,
+      "probabilities": {
+        "cancel": 0.0075,
+        "change_address": 0.0069,
+        "other": 0.0563,
+        "refund": 0.002,
+        "status": 0.9272
+      },
+      "latency_ms": 43.6
+    },
+    {
+      "id": "original-intent-02-1",
+      "tier": "original",
+      "predicted": "status",
+      "correct": true,
+      "probabilities": {
+        "cancel": 0.0008,
+        "change_address": 0.0005,
+        "other": 0.0041,
+        "refund": 0.0004,
+        "status": 0.9941
+      },
+      "latency_ms": 43.7
+    },
+    {
+      "id": "original-intent-03-0",
+      "tier": "original",
+      "predicted": "change_address",
+      "correct": true,
+      "probabilities": {
+        "cancel": 0.0016,
+        "change_address": 0.9926,
+        "other": 0.0032,
+        "refund": 0.0009,
+        "status": 0.0016
+      },
+      "latency_ms": 44.5
+    },
+    {
+      "id": "original-intent-03-1",
+      "tier": "original",
+      "predicted": "change_address",
+      "correct": true,
+      "probabilities": {
+        "cancel": 0.0015,
+        "change_address": 0.9944,
+        "other": 0.0022,
+        "refund": 0.0006,
+        "status": 0.0012
+      },
+      "latency_ms": 43.7
+    },
+    {
+      "id": "original-intent-04-0",
+      "tier": "original",
+      "predicted": "cancel",
+      "correct": true,
+      "probabilities": {
+        "cancel": 0.9801,
+        "change_address": 0.0023,
+        "other": 0.0109,
+        "refund": 0.0039,
+        "status": 0.0027
+      },
+      "latency_ms": 45.1
+    },
+    {
+      "id": "original-intent-04-1",
+      "tier": "original",
+      "predicted": "cancel",
+      "correct": true,
+      "probabilities": {
+        "cancel": 0.9859,
+        "change_address": 0.002,
+        "other": 0.0072,
+        "refund": 0.0026,
+        "status": 0.0023
+      },
+      "latency_ms": 43.7
+    },
+    {
+      "id": "original-intent-05-0",
+      "tier": "original",
+      "predicted": "other",
+      "correct": true,
+      "probabilities": {
+        "cancel": 0.0041,
+        "change_address": 0.0015,
+        "other": 0.9597,
+        "refund": 0.0312,
+        "status": 0.0036
+      },
+      "latency_ms": 44.2
+    },
+    {
+      "id": "original-intent-05-1",
+      "tier": "original",
+      "predicted": "other",
+      "correct": true,
+      "probabilities": {
+        "cancel": 0.006,
+        "change_address": 0.0019,
+        "other": 0.9669,
+        "refund": 0.0209,
+        "status": 0.0043
+      },
+      "latency_ms": 37.2
+    },
+    {
+      "id": "original-intent-06-0",
+      "tier": "original",
+      "predicted": "status",
+      "correct": true,
+      "probabilities": {
+        "cancel": 0.0089,
+        "change_address": 0.0031,
+        "other": 0.1702,
+        "refund": 0.0043,
+        "status": 0.8134
+      },
+      "latency_ms": 36.2
+    },
+    {
+      "id": "original-intent-06-1",
+      "tier": "original",
+      "predicted": "status",
+      "correct": true,
+      "probabilities": {
+        "cancel": 0.0026,
+        "change_address": 0.0007,
+        "other": 0.0375,
+        "refund": 0.0011,
+        "status": 0.9581
+      },
+      "latency_ms": 43.4
+    },
+    {
+      "id": "original-ordinal-01-0",
+      "tier": "original",
+      "predicted": "0",
+      "correct": true,
+      "probabilities": {
+        "0": 0.9949,
+        "1": 0.0031,
+        "2": 0.001,
+        "3": 0.001
+      },
+      "latency_ms": 44.3
+    },
+    {
+      "id": "original-ordinal-01-1",
+      "tier": "original",
+      "predicted": "0",
+      "correct": true,
+      "probabilities": {
+        "0": 0.9934,
+        "1": 0.0044,
+        "2": 0.0011,
+        "3": 0.0011
+      },
+      "latency_ms": 43.9
+    },
+    {
+      "id": "original-ordinal-02-0",
+      "tier": "original",
+      "predicted": "1",
+      "correct": true,
+      "probabilities": {
+        "0": 0.0211,
+        "1": 0.969,
+        "2": 0.0077,
+        "3": 0.0022
+      },
+      "latency_ms": 44.4
+    },
+    {
+      "id": "original-ordinal-02-1",
+      "tier": "original",
+      "predicted": "1",
+      "correct": true,
+      "probabilities": {
+        "0": 0.0175,
+        "1": 0.9795,
+        "2": 0.0017,
+        "3": 0.0013
+      },
+      "latency_ms": 44.3
+    },
+    {
+      "id": "original-ordinal-03-0",
+      "tier": "original",
+      "predicted": "2",
+      "correct": true,
+      "probabilities": {
+        "0": 0.0046,
+        "1": 0.0021,
+        "2": 0.9925,
+        "3": 0.0009
+      },
+      "latency_ms": 43.9
+    },
+    {
+      "id": "original-ordinal-03-1",
+      "tier": "original",
+      "predicted": "2",
+      "correct": true,
+      "probabilities": {
+        "0": 0.0031,
+        "1": 0.0021,
+        "2": 0.994,
+        "3": 0.0008
+      },
+      "latency_ms": 44.2
+    },
+    {
+      "id": "original-ordinal-04-0",
+      "tier": "original",
+      "predicted": "3",
+      "correct": true,
+      "probabilities": {
+        "0": 0.0027,
+        "1": 0.0015,
+        "2": 0.0012,
+        "3": 0.9946
+      },
+      "latency_ms": 44.0
+    },
+    {
+      "id": "original-ordinal-04-1",
+      "tier": "original",
+      "predicted": "3",
+      "correct": true,
+      "probabilities": {
+        "0": 0.0018,
+        "1": 0.0007,
+        "2": 0.0009,
+        "3": 0.9966
+      },
+      "latency_ms": 44.8
+    },
+    {
+      "id": "original-ordinal-05-0",
+      "tier": "original",
+      "predicted": "0",
+      "correct": true,
+      "probabilities": {
+        "0": 0.9797,
+        "1": 0.0102,
+        "2": 0.0055,
+        "3": 0.0046
+      },
+      "latency_ms": 46.3
+    },
+    {
+      "id": "original-ordinal-05-1",
+      "tier": "original",
+      "predicted": "0",
+      "correct": true,
+      "probabilities": {
+        "0": 0.9757,
+        "1": 0.0092,
+        "2": 0.01,
+        "3": 0.0051
+      },
+      "latency_ms": 44.8
+    },
+    {
+      "id": "original-ordinal-06-0",
+      "tier": "original",
+      "predicted": "2",
+      "correct": true,
+      "probabilities": {
+        "0": 0.0158,
+        "1": 0.0219,
+        "2": 0.9606,
+        "3": 0.0017
+      },
+      "latency_ms": 46.0
+    },
+    {
+      "id": "original-ordinal-06-1",
+      "tier": "original",
+      "predicted": "2",
+      "correct": true,
+      "probabilities": {
+        "0": 0.0012,
+        "1": 0.0012,
+        "2": 0.9972,
+        "3": 0.0005
+      },
+      "latency_ms": 46.5
+    },
+    {
+      "id": "original-extraction-01-0",
+      "tier": "original",
+      "predicted": "pickup",
+      "correct": true,
+      "probabilities": {
+        "courier": 0.0082,
+        "pickup": 0.9782,
+        "post": 0.0028,
+        "unknown": 0.0108
+      },
+      "latency_ms": 37.6
+    },
+    {
+      "id": "original-extraction-01-1",
+      "tier": "original",
+      "predicted": "pickup",
+      "correct": true,
+      "probabilities": {
+        "courier": 0.0287,
+        "pickup": 0.904,
+        "post": 0.0164,
+        "unknown": 0.0509
+      },
+      "latency_ms": 36.8
+    },
+    {
+      "id": "original-extraction-02-0",
+      "tier": "original",
+      "predicted": "unknown",
+      "correct": true,
+      "probabilities": {
+        "courier": 0.0032,
+        "pickup": 0.0011,
+        "post": 0.0129,
+        "unknown": 0.9828
+      },
+      "latency_ms": 36.8
+    },
+    {
+      "id": "original-extraction-02-1",
+      "tier": "original",
+      "predicted": "unknown",
+      "correct": true,
+      "probabilities": {
+        "courier": 0.0031,
+        "pickup": 0.0012,
+        "post": 0.0042,
+        "unknown": 0.9915
+      },
+      "latency_ms": 37.0
+    },
+    {
+      "id": "original-extraction-03-0",
+      "tier": "original",
+      "predicted": "courier",
+      "correct": true,
+      "probabilities": {
+        "courier": 0.9338,
+        "pickup": 0.0191,
+        "post": 0.0085,
+        "unknown": 0.0386
+      },
+      "latency_ms": 37.0
+    },
+    {
+      "id": "original-extraction-03-1",
+      "tier": "original",
+      "predicted": "courier",
+      "correct": true,
+      "probabilities": {
+        "courier": 0.9892,
+        "pickup": 0.0051,
+        "post": 0.0035,
+        "unknown": 0.0022
+      },
+      "latency_ms": 36.7
+    },
+    {
+      "id": "original-extraction-04-0",
+      "tier": "original",
+      "predicted": "post",
+      "correct": true,
+      "probabilities": {
+        "courier": 0.01,
+        "pickup": 0.0024,
+        "post": 0.9805,
+        "unknown": 0.0071
+      },
+      "latency_ms": 36.4
+    },
+    {
+      "id": "original-extraction-04-1",
+      "tier": "original",
+      "predicted": "post",
+      "correct": true,
+      "probabilities": {
+        "courier": 0.0042,
+        "pickup": 0.003,
+        "post": 0.9846,
+        "unknown": 0.0082
+      },
+      "latency_ms": 36.2
+    },
+    {
+      "id": "original-extraction-05-0",
+      "tier": "original",
+      "predicted": "unknown",
+      "correct": true,
+      "probabilities": {
+        "courier": 0.0042,
+        "pickup": 0.0159,
+        "post": 0.0102,
+        "unknown": 0.9697
+      },
+      "latency_ms": 36.3
+    },
+    {
+      "id": "original-extraction-05-1",
+      "tier": "original",
+      "predicted": "unknown",
+      "correct": true,
+      "probabilities": {
+        "courier": 0.0049,
+        "pickup": 0.0045,
+        "post": 0.0037,
+        "unknown": 0.987
+      },
+      "latency_ms": 36.8
+    },
+    {
+      "id": "original-extraction-06-0",
+      "tier": "original",
+      "predicted": "courier",
+      "correct": true,
+      "probabilities": {
+        "courier": 0.991,
+        "pickup": 0.0023,
+        "post": 0.0022,
+        "unknown": 0.0045
+      },
+      "latency_ms": 36.6
+    },
+    {
+      "id": "original-extraction-06-1",
+      "tier": "original",
+      "predicted": "courier",
+      "correct": true,
+      "probabilities": {
+        "courier": 0.9909,
+        "pickup": 0.0031,
+        "post": 0.0016,
+        "unknown": 0.0044
+      },
+      "latency_ms": 36.8
+    },
+    {
+      "id": "original-adequacy-01-0",
+      "tier": "original",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9087,
+        "no": 0.0913
+      },
+      "latency_ms": 36.6
+    },
+    {
+      "id": "original-adequacy-01-1",
+      "tier": "original",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.8275,
+        "no": 0.1725
+      },
+      "latency_ms": 36.1
+    },
+    {
+      "id": "original-adequacy-02-0",
+      "tier": "original",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.009,
+        "no": 0.991
+      },
+      "latency_ms": 36.9
+    },
+    {
+      "id": "original-adequacy-02-1",
+      "tier": "original",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0034,
+        "no": 0.9966
+      },
+      "latency_ms": 37.2
+    },
+    {
+      "id": "original-adequacy-03-0",
+      "tier": "original",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0275,
+        "no": 0.9725
+      },
+      "latency_ms": 36.9
+    },
+    {
+      "id": "original-adequacy-03-1",
+      "tier": "original",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.2658,
+        "no": 0.7342
+      },
+      "latency_ms": 38.2
+    },
+    {
+      "id": "original-adequacy-04-0",
+      "tier": "original",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9867,
+        "no": 0.0133
+      },
+      "latency_ms": 37.0
+    },
+    {
+      "id": "original-adequacy-04-1",
+      "tier": "original",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9696,
+        "no": 0.0304
+      },
+      "latency_ms": 37.2
+    },
+    {
+      "id": "original-adequacy-05-0",
+      "tier": "original",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.3063,
+        "no": 0.6937
+      },
+      "latency_ms": 36.5
+    },
+    {
+      "id": "original-adequacy-05-1",
+      "tier": "original",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0948,
+        "no": 0.9052
+      },
+      "latency_ms": 36.6
+    },
+    {
+      "id": "original-adequacy-06-0",
+      "tier": "original",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9934,
+        "no": 0.0066
+      },
+      "latency_ms": 44.8
+    },
+    {
+      "id": "original-adequacy-06-1",
+      "tier": "original",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9775,
+        "no": 0.0225
+      },
+      "latency_ms": 44.4
+    },
+    {
+      "id": "original-routing-01-0",
+      "tier": "original",
+      "predicted": "math",
+      "correct": true,
+      "probabilities": {
+        "coding": 0.029,
+        "coding_agent": 0.0021,
+        "document": 0.0033,
+        "general": 0.0671,
+        "math": 0.8947,
+        "tools": 0.0037
+      },
+      "latency_ms": 47.3
+    },
+    {
+      "id": "original-routing-01-1",
+      "tier": "original",
+      "predicted": "math",
+      "correct": true,
+      "probabilities": {
+        "coding": 0.0354,
+        "coding_agent": 0.0027,
+        "document": 0.0052,
+        "general": 0.074,
+        "math": 0.8778,
+        "tools": 0.0049
+      },
+      "latency_ms": 46.1
+    },
+    {
+      "id": "original-routing-02-0",
+      "tier": "original",
+      "predicted": "coding",
+      "correct": true,
+      "probabilities": {
+        "coding": 0.9873,
+        "coding_agent": 0.0026,
+        "document": 0.0012,
+        "general": 0.0042,
+        "math": 0.0036,
+        "tools": 0.0011
+      },
+      "latency_ms": 46.7
+    },
+    {
+      "id": "original-routing-02-1",
+      "tier": "original",
+      "predicted": "coding",
+      "correct": true,
+      "probabilities": {
+        "coding": 0.972,
+        "coding_agent": 0.0062,
+        "document": 0.0022,
+        "general": 0.0077,
+        "math": 0.0103,
+        "tools": 0.0016
+      },
+      "latency_ms": 46.4
+    },
+    {
+      "id": "original-routing-03-0",
+      "tier": "original",
+      "predicted": "coding_agent",
+      "correct": true,
+      "probabilities": {
+        "coding": 0.0137,
+        "coding_agent": 0.9669,
+        "document": 0.003,
+        "general": 0.0082,
+        "math": 0.0049,
+        "tools": 0.0032
+      },
+      "latency_ms": 46.9
+    },
+    {
+      "id": "original-routing-03-1",
+      "tier": "original",
+      "predicted": "coding_agent",
+      "correct": true,
+      "probabilities": {
+        "coding": 0.0082,
+        "coding_agent": 0.9772,
+        "document": 0.0016,
+        "general": 0.0081,
+        "math": 0.0031,
+        "tools": 0.0019
+      },
+      "latency_ms": 46.4
+    },
+    {
+      "id": "original-routing-04-0",
+      "tier": "original",
+      "predicted": "document",
+      "correct": true,
+      "probabilities": {
+        "coding": 0.0074,
+        "coding_agent": 0.004,
+        "document": 0.9416,
+        "general": 0.0377,
+        "math": 0.0041,
+        "tools": 0.0052
+      },
+      "latency_ms": 46.5
+    },
+    {
+      "id": "original-routing-04-1",
+      "tier": "original",
+      "predicted": "document",
+      "correct": true,
+      "probabilities": {
+        "coding": 0.0173,
+        "coding_agent": 0.0049,
+        "document": 0.8055,
+        "general": 0.1574,
+        "math": 0.0088,
+        "tools": 0.0061
+      },
+      "latency_ms": 46.9
+    },
+    {
+      "id": "original-routing-05-0",
+      "tier": "original",
+      "predicted": "tools",
+      "correct": true,
+      "probabilities": {
+        "coding": 0.0034,
+        "coding_agent": 0.0013,
+        "document": 0.0017,
+        "general": 0.1562,
+        "math": 0.0026,
+        "tools": 0.8348
+      },
+      "latency_ms": 46.0
+    },
+    {
+      "id": "original-routing-05-1",
+      "tier": "original",
+      "predicted": "general",
+      "correct": false,
+      "probabilities": {
+        "coding": 0.006,
+        "coding_agent": 0.0019,
+        "document": 0.0024,
+        "general": 0.8175,
+        "math": 0.0031,
+        "tools": 0.1692
+      },
+      "latency_ms": 46.1
+    },
+    {
+      "id": "original-routing-06-0",
+      "tier": "original",
+      "predicted": "general",
+      "correct": true,
+      "probabilities": {
+        "coding": 0.0084,
+        "coding_agent": 0.0015,
+        "document": 0.0118,
+        "general": 0.971,
+        "math": 0.004,
+        "tools": 0.0032
+      },
+      "latency_ms": 46.6
+    },
+    {
+      "id": "original-routing-06-1",
+      "tier": "original",
+      "predicted": "general",
+      "correct": true,
+      "probabilities": {
+        "coding": 0.0124,
+        "coding_agent": 0.0018,
+        "document": 0.011,
+        "general": 0.9621,
+        "math": 0.005,
+        "tools": 0.0078
+      },
+      "latency_ms": 46.1
+    },
+    {
+      "id": "easy-intent-00",
+      "tier": "easy",
+      "predicted": "track_order",
+      "correct": true,
+      "probabilities": {
+        "billing_question": 0.0007,
+        "cancel_order": 0.0003,
+        "change_address": 0.0004,
+        "report_damage": 0.0005,
+        "track_order": 0.9981
+      },
+      "latency_ms": 53.2
+    },
+    {
+      "id": "easy-intent-01",
+      "tier": "easy",
+      "predicted": "cancel_order",
+      "correct": true,
+      "probabilities": {
+        "billing_question": 0.0005,
+        "cancel_order": 0.9984,
+        "change_address": 0.0003,
+        "report_damage": 0.0003,
+        "track_order": 0.0005
+      },
+      "latency_ms": 45.1
+    },
+    {
+      "id": "easy-intent-02",
+      "tier": "easy",
+      "predicted": "change_address",
+      "correct": true,
+      "probabilities": {
+        "billing_question": 0.0007,
+        "cancel_order": 0.0004,
+        "change_address": 0.9977,
+        "report_damage": 0.0003,
+        "track_order": 0.0009
+      },
+      "latency_ms": 44.6
+    },
+    {
+      "id": "easy-intent-03",
+      "tier": "easy",
+      "predicted": "report_damage",
+      "correct": true,
+      "probabilities": {
+        "billing_question": 0.0004,
+        "cancel_order": 0.0008,
+        "change_address": 0.0001,
+        "report_damage": 0.9981,
+        "track_order": 0.0005
+      },
+      "latency_ms": 44.6
+    },
+    {
+      "id": "easy-intent-04",
+      "tier": "easy",
+      "predicted": "billing_question",
+      "correct": true,
+      "probabilities": {
+        "billing_question": 0.9782,
+        "cancel_order": 0.008,
+        "change_address": 0.0031,
+        "report_damage": 0.0043,
+        "track_order": 0.0064
+      },
+      "latency_ms": 44.4
+    },
+    {
+      "id": "easy-intent-05",
+      "tier": "easy",
+      "predicted": "track_order",
+      "correct": true,
+      "probabilities": {
+        "billing_question": 0.0011,
+        "cancel_order": 0.0005,
+        "change_address": 0.0006,
+        "report_damage": 0.0007,
+        "track_order": 0.997
+      },
+      "latency_ms": 43.5
+    },
+    {
+      "id": "easy-intent-06",
+      "tier": "easy",
+      "predicted": "set_alarm",
+      "correct": true,
+      "probabilities": {
+        "play_music": 0.0009,
+        "send_message": 0.0003,
+        "set_alarm": 0.9975,
+        "turn_off_lights": 0.0003,
+        "weather": 0.0009
+      },
+      "latency_ms": 43.2
+    },
+    {
+      "id": "easy-intent-07",
+      "tier": "easy",
+      "predicted": "play_music",
+      "correct": true,
+      "probabilities": {
+        "play_music": 0.9957,
+        "send_message": 0.0012,
+        "set_alarm": 0.0009,
+        "turn_off_lights": 0.001,
+        "weather": 0.0012
+      },
+      "latency_ms": 37.0
+    },
+    {
+      "id": "easy-intent-08",
+      "tier": "easy",
+      "predicted": "weather",
+      "correct": true,
+      "probabilities": {
+        "play_music": 0.0004,
+        "send_message": 0.0002,
+        "set_alarm": 0.0003,
+        "turn_off_lights": 0.0003,
+        "weather": 0.9988
+      },
+      "latency_ms": 37.0
+    },
+    {
+      "id": "easy-intent-09",
+      "tier": "easy",
+      "predicted": "send_message",
+      "correct": true,
+      "probabilities": {
+        "play_music": 0.0006,
+        "send_message": 0.9982,
+        "set_alarm": 0.0003,
+        "turn_off_lights": 0.0002,
+        "weather": 0.0006
+      },
+      "latency_ms": 43.4
+    },
+    {
+      "id": "easy-intent-10",
+      "tier": "easy",
+      "predicted": "turn_off_lights",
+      "correct": true,
+      "probabilities": {
+        "play_music": 0.0006,
+        "send_message": 0.0003,
+        "set_alarm": 0.0004,
+        "turn_off_lights": 0.9981,
+        "weather": 0.0006
+      },
+      "latency_ms": 36.7
+    },
+    {
+      "id": "easy-intent-11",
+      "tier": "easy",
+      "predicted": "set_alarm",
+      "correct": true,
+      "probabilities": {
+        "play_music": 0.0007,
+        "send_message": 0.0003,
+        "set_alarm": 0.998,
+        "turn_off_lights": 0.0003,
+        "weather": 0.0008
+      },
+      "latency_ms": 36.8
+    },
+    {
+      "id": "easy-fact-00",
+      "tier": "easy",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9967,
+        "no": 0.0033
+      },
+      "latency_ms": 35.9
+    },
+    {
+      "id": "easy-fact-01",
+      "tier": "easy",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0031,
+        "no": 0.9969
+      },
+      "latency_ms": 37.0
+    },
+    {
+      "id": "easy-fact-02",
+      "tier": "easy",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9965,
+        "no": 0.0035
+      },
+      "latency_ms": 36.5
+    },
+    {
+      "id": "easy-fact-03",
+      "tier": "easy",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0016,
+        "no": 0.9984
+      },
+      "latency_ms": 44.6
+    },
+    {
+      "id": "easy-fact-04",
+      "tier": "easy",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9982,
+        "no": 0.0018
+      },
+      "latency_ms": 36.1
+    },
+    {
+      "id": "easy-fact-05",
+      "tier": "easy",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0021,
+        "no": 0.9979
+      },
+      "latency_ms": 36.9
+    },
+    {
+      "id": "easy-fact-06",
+      "tier": "easy",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9901,
+        "no": 0.0099
+      },
+      "latency_ms": 43.9
+    },
+    {
+      "id": "easy-fact-07",
+      "tier": "easy",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0047,
+        "no": 0.9953
+      },
+      "latency_ms": 36.7
+    },
+    {
+      "id": "easy-fact-08",
+      "tier": "easy",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9973,
+        "no": 0.0027
+      },
+      "latency_ms": 35.8
+    },
+    {
+      "id": "easy-fact-09",
+      "tier": "easy",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0039,
+        "no": 0.9961
+      },
+      "latency_ms": 35.0
+    },
+    {
+      "id": "easy-fact-10",
+      "tier": "easy",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.989,
+        "no": 0.011
+      },
+      "latency_ms": 37.0
+    },
+    {
+      "id": "easy-fact-11",
+      "tier": "easy",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0383,
+        "no": 0.9617
+      },
+      "latency_ms": 36.3
+    },
+    {
+      "id": "easy-extraction-00",
+      "tier": "easy",
+      "predicted": "paypal",
+      "correct": true,
+      "probabilities": {
+        "bank_transfer": 0.002,
+        "cash": 0.0008,
+        "credit_card": 0.0022,
+        "paypal": 0.995
+      },
+      "latency_ms": 35.1
+    },
+    {
+      "id": "easy-extraction-01",
+      "tier": "easy",
+      "predicted": "cash",
+      "correct": true,
+      "probabilities": {
+        "bank_transfer": 0.0018,
+        "cash": 0.9956,
+        "credit_card": 0.0017,
+        "paypal": 0.0008
+      },
+      "latency_ms": 36.0
+    },
+    {
+      "id": "easy-extraction-02",
+      "tier": "easy",
+      "predicted": "bank_transfer",
+      "correct": true,
+      "probabilities": {
+        "bank_transfer": 0.9931,
+        "cash": 0.0028,
+        "credit_card": 0.0018,
+        "paypal": 0.0023
+      },
+      "latency_ms": 35.3
+    },
+    {
+      "id": "easy-extraction-03",
+      "tier": "easy",
+      "predicted": "high",
+      "correct": true,
+      "probabilities": {
+        "high": 0.9895,
+        "low": 0.0015,
+        "medium": 0.0024,
+        "urgent": 0.0066
+      },
+      "latency_ms": 35.2
+    },
+    {
+      "id": "easy-extraction-04",
+      "tier": "easy",
+      "predicted": "low",
+      "correct": true,
+      "probabilities": {
+        "high": 0.0009,
+        "low": 0.9983,
+        "medium": 0.0005,
+        "urgent": 0.0003
+      },
+      "latency_ms": 35.1
+    },
+    {
+      "id": "easy-extraction-05",
+      "tier": "easy",
+      "predicted": "urgent",
+      "correct": true,
+      "probabilities": {
+        "high": 0.0055,
+        "low": 0.0011,
+        "medium": 0.0019,
+        "urgent": 0.9915
+      },
+      "latency_ms": 34.7
+    },
+    {
+      "id": "easy-extraction-06",
+      "tier": "easy",
+      "predicted": "M",
+      "correct": true,
+      "probabilities": {
+        "L": 0.0019,
+        "M": 0.9968,
+        "S": 0.0008,
+        "XL": 0.0006
+      },
+      "latency_ms": 35.5
+    },
+    {
+      "id": "easy-extraction-07",
+      "tier": "easy",
+      "predicted": "XL",
+      "correct": true,
+      "probabilities": {
+        "L": 0.014,
+        "M": 0.0038,
+        "S": 0.0028,
+        "XL": 0.9794
+      },
+      "latency_ms": 36.3
+    },
+    {
+      "id": "easy-extraction-08",
+      "tier": "easy",
+      "predicted": "thursday",
+      "correct": true,
+      "probabilities": {
+        "friday": 0.0014,
+        "monday": 0.0006,
+        "thursday": 0.9959,
+        "tuesday": 0.0006,
+        "wednesday": 0.0016
+      },
+      "latency_ms": 35.3
+    },
+    {
+      "id": "easy-extraction-09",
+      "tier": "easy",
+      "predicted": "monday",
+      "correct": true,
+      "probabilities": {
+        "friday": 0.0045,
+        "monday": 0.9837,
+        "thursday": 0.0027,
+        "tuesday": 0.0046,
+        "wednesday": 0.0044
+      },
+      "latency_ms": 35.3
+    },
+    {
+      "id": "easy-extraction-10",
+      "tier": "easy",
+      "predicted": "friday",
+      "correct": true,
+      "probabilities": {
+        "friday": 0.9941,
+        "monday": 0.0012,
+        "thursday": 0.0018,
+        "tuesday": 0.0013,
+        "wednesday": 0.0017
+      },
+      "latency_ms": 35.1
+    },
+    {
+      "id": "easy-extraction-11",
+      "tier": "easy",
+      "predicted": "credit_card",
+      "correct": true,
+      "probabilities": {
+        "bank_transfer": 0.0067,
+        "cash": 0.0031,
+        "credit_card": 0.9864,
+        "paypal": 0.0038
+      },
+      "latency_ms": 35.4
+    },
+    {
+      "id": "easy-tool_selection-00",
+      "tier": "easy",
+      "predicted": "get_weather",
+      "correct": true,
+      "probabilities": {
+        "convert_currency": 0.0009,
+        "create_calendar_event": 0.0003,
+        "get_weather": 0.9975,
+        "send_email": 0.0004,
+        "translate_text": 0.0009
+      },
+      "latency_ms": 44.1
+    },
+    {
+      "id": "easy-tool_selection-01",
+      "tier": "easy",
+      "predicted": "send_email",
+      "correct": true,
+      "probabilities": {
+        "convert_currency": 0.0006,
+        "create_calendar_event": 0.0003,
+        "get_weather": 0.0003,
+        "send_email": 0.9979,
+        "translate_text": 0.0008
+      },
+      "latency_ms": 43.9
+    },
+    {
+      "id": "easy-tool_selection-02",
+      "tier": "easy",
+      "predicted": "create_calendar_event",
+      "correct": true,
+      "probabilities": {
+        "convert_currency": 0.001,
+        "create_calendar_event": 0.9973,
+        "get_weather": 0.0004,
+        "send_email": 0.0004,
+        "translate_text": 0.0009
+      },
+      "latency_ms": 44.0
+    },
+    {
+      "id": "easy-tool_selection-03",
+      "tier": "easy",
+      "predicted": "convert_currency",
+      "correct": true,
+      "probabilities": {
+        "convert_currency": 0.9978,
+        "create_calendar_event": 0.0004,
+        "get_weather": 0.0005,
+        "send_email": 0.0006,
+        "translate_text": 0.0007
+      },
+      "latency_ms": 44.8
+    },
+    {
+      "id": "easy-tool_selection-04",
+      "tier": "easy",
+      "predicted": "translate_text",
+      "correct": true,
+      "probabilities": {
+        "convert_currency": 0.0004,
+        "create_calendar_event": 0.0001,
+        "get_weather": 0.0002,
+        "send_email": 0.0003,
+        "translate_text": 0.999
+      },
+      "latency_ms": 43.9
+    },
+    {
+      "id": "easy-tool_selection-05",
+      "tier": "easy",
+      "predicted": "create_calendar_event",
+      "correct": true,
+      "probabilities": {
+        "convert_currency": 0.0009,
+        "create_calendar_event": 0.9975,
+        "get_weather": 0.0004,
+        "send_email": 0.0005,
+        "translate_text": 0.0008
+      },
+      "latency_ms": 45.2
+    },
+    {
+      "id": "easy-tool_selection-06",
+      "tier": "easy",
+      "predicted": "search_flights",
+      "correct": true,
+      "probabilities": {
+        "book_restaurant": 0.0006,
+        "call_taxi": 0.0002,
+        "get_stock_price": 0.0003,
+        "search_flights": 0.9982,
+        "set_reminder": 0.0007
+      },
+      "latency_ms": 43.9
+    },
+    {
+      "id": "easy-tool_selection-07",
+      "tier": "easy",
+      "predicted": "book_restaurant",
+      "correct": true,
+      "probabilities": {
+        "book_restaurant": 0.9979,
+        "call_taxi": 0.0005,
+        "get_stock_price": 0.0003,
+        "search_flights": 0.0005,
+        "set_reminder": 0.0007
+      },
+      "latency_ms": 44.2
+    },
+    {
+      "id": "easy-tool_selection-08",
+      "tier": "easy",
+      "predicted": "set_reminder",
+      "correct": true,
+      "probabilities": {
+        "book_restaurant": 0.0003,
+        "call_taxi": 0.0001,
+        "get_stock_price": 0.0001,
+        "search_flights": 0.0002,
+        "set_reminder": 0.9993
+      },
+      "latency_ms": 44.5
+    },
+    {
+      "id": "easy-tool_selection-09",
+      "tier": "easy",
+      "predicted": "get_stock_price",
+      "correct": true,
+      "probabilities": {
+        "book_restaurant": 0.0007,
+        "call_taxi": 0.0003,
+        "get_stock_price": 0.9981,
+        "search_flights": 0.0003,
+        "set_reminder": 0.0007
+      },
+      "latency_ms": 44.4
+    },
+    {
+      "id": "easy-tool_selection-10",
+      "tier": "easy",
+      "predicted": "call_taxi",
+      "correct": true,
+      "probabilities": {
+        "book_restaurant": 0.0019,
+        "call_taxi": 0.9945,
+        "get_stock_price": 0.0007,
+        "search_flights": 0.0012,
+        "set_reminder": 0.0016
+      },
+      "latency_ms": 44.3
+    },
+    {
+      "id": "easy-tool_selection-11",
+      "tier": "easy",
+      "predicted": "set_reminder",
+      "correct": true,
+      "probabilities": {
+        "book_restaurant": 0.0003,
+        "call_taxi": 0.0001,
+        "get_stock_price": 0.0001,
+        "search_flights": 0.0002,
+        "set_reminder": 0.9993
+      },
+      "latency_ms": 44.3
+    },
+    {
+      "id": "hard-opus-a-long_policy-01",
+      "tier": "hard",
+      "predicted": "pay_subject_to_15000_sublimit",
+      "correct": true,
+      "probabilities": {
+        "deny_repeated_seepage": 0.0474,
+        "deny_vacancy_exclusion": 0.1661,
+        "pay_full_estimate_less_deductible": 0.0493,
+        "pay_subject_to_10000_sublimit": 0.018,
+        "pay_subject_to_15000_sublimit": 0.7191
+      },
+      "latency_ms": 1304.7
+    },
+    {
+      "id": "hard-opus-a-long_policy-04",
+      "tier": "hard",
+      "predicted": "department_head",
+      "correct": false,
+      "probabilities": {
+        "budget_holder": 0.0177,
+        "cfo": 0.0159,
+        "department_head": 0.8147,
+        "executive_committee": 0.0063,
+        "vp_and_finance_director": 0.1454
+      },
+      "latency_ms": 780.3
+    },
+    {
+      "id": "hard-opus-a-long_policy-08",
+      "tier": "hard",
+      "predicted": "full_repair_no_charge",
+      "correct": false,
+      "probabilities": {
+        "full_repair_no_charge": 0.7243,
+        "not_covered": 0.0593,
+        "parts_covered_labour_charged": 0.1667,
+        "pro_rata_replacement_credit": 0.0497
+      },
+      "latency_ms": 684.6
+    },
+    {
+      "id": "hard-opus-a-long_policy-09",
+      "tier": "hard",
+      "predicted": "license_required",
+      "correct": true,
+      "probabilities": {
+        "license_exception_lvs": 0.1547,
+        "license_required": 0.7584,
+        "no_license_required": 0.079,
+        "shipment_prohibited": 0.0078
+      },
+      "latency_ms": 719.5
+    },
+    {
+      "id": "hard-opus-a-long_policy-11",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.927,
+        "no": 0.073
+      },
+      "latency_ms": 659.7
+    },
+    {
+      "id": "hard-opus-a-long_policy-13",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.6438,
+        "no": 0.3562
+      },
+      "latency_ms": 710.6
+    },
+    {
+      "id": "hard-opus-a-long_policy-17",
+      "tier": "hard",
+      "predicted": "database_oncall",
+      "correct": true,
+      "probabilities": {
+        "database_oncall": 0.9622,
+        "no_page_ticket_only": 0.0124,
+        "platform_oncall": 0.0179,
+        "security_incident_response": 0.0033,
+        "vendor_support": 0.0041
+      },
+      "latency_ms": 689.6
+    },
+    {
+      "id": "hard-opus-a-long_policy-19",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.4632,
+        "no": 0.5368
+      },
+      "latency_ms": 660.1
+    },
+    {
+      "id": "hard-opus-a-probability-03",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.6973,
+        "no": 0.3027
+      },
+      "latency_ms": 124.0
+    },
+    {
+      "id": "hard-opus-a-probability-04",
+      "tier": "hard",
+      "predicted": "late",
+      "correct": false,
+      "probabilities": {
+        "early": 0.2235,
+        "late": 0.4537,
+        "on_time": 0.3228
+      },
+      "latency_ms": 310.6
+    },
+    {
+      "id": "hard-opus-a-probability-07",
+      "tier": "hard",
+      "predicted": "escalated",
+      "correct": true,
+      "probabilities": {
+        "escalated": 0.5644,
+        "reopened": 0.0172,
+        "resolved_first_contact": 0.4185
+      },
+      "latency_ms": 354.0
+    },
+    {
+      "id": "hard-opus-a-probability-08",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.1359,
+        "no": 0.8641
+      },
+      "latency_ms": 111.2
+    },
+    {
+      "id": "hard-opus-a-temporal_numeric-03",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.1652,
+        "no": 0.8348
+      },
+      "latency_ms": 141.1
+    },
+    {
+      "id": "hard-opus-a-temporal_numeric-06",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.3713,
+        "no": 0.6287
+      },
+      "latency_ms": 144.9
+    },
+    {
+      "id": "hard-opus-a-temporal_numeric-07",
+      "tier": "hard",
+      "predicted": "sep_24",
+      "correct": false,
+      "probabilities": {
+        "sep_24": 0.3539,
+        "sep_25": 0.1687,
+        "sep_26": 0.2591,
+        "sep_27": 0.0924,
+        "sep_28": 0.1259
+      },
+      "latency_ms": 369.9
+    },
+    {
+      "id": "hard-opus-a-temporal_numeric-09",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.5278,
+        "no": 0.4722
+      },
+      "latency_ms": 141.7
+    },
+    {
+      "id": "hard-opus-a-temporal_numeric-12",
+      "tier": "hard",
+      "predicted": "0",
+      "correct": false,
+      "probabilities": {
+        "0": 0.3634,
+        "1": 0.1823,
+        "2": 0.3617,
+        "3": 0.0926
+      },
+      "latency_ms": 161.1
+    },
+    {
+      "id": "hard-opus-b-ambiguous-02",
+      "tier": "hard",
+      "predicted": "real_incident",
+      "correct": true,
+      "probabilities": {
+        "cannot_determine": 0.0187,
+        "false_positive": 0.0049,
+        "real_incident": 0.9763
+      },
+      "latency_ms": 144.9
+    },
+    {
+      "id": "hard-opus-b-ambiguous-03",
+      "tier": "hard",
+      "predicted": "time_barred",
+      "correct": true,
+      "probabilities": {
+        "insufficient_information": 0.1918,
+        "time_barred": 0.5747,
+        "within_limitation": 0.2335
+      },
+      "latency_ms": 140.6
+    },
+    {
+      "id": "hard-opus-b-ambiguous-07",
+      "tier": "hard",
+      "predicted": "over_limit",
+      "correct": false,
+      "probabilities": {
+        "insufficient_information": 0.0322,
+        "over_limit": 0.9383,
+        "within_policy": 0.0295
+      },
+      "latency_ms": 140.9
+    },
+    {
+      "id": "hard-opus-b-ambiguous-09",
+      "tier": "hard",
+      "predicted": "legitimate",
+      "correct": true,
+      "probabilities": {
+        "compromised": 0.2974,
+        "inconclusive": 0.0711,
+        "legitimate": 0.6316
+      },
+      "latency_ms": 178.2
+    },
+    {
+      "id": "hard-opus-b-ambiguous-10",
+      "tier": "hard",
+      "predicted": "ask_user_which_alex",
+      "correct": true,
+      "probabilities": {
+        "ask_user_which_alex": 0.6558,
+        "send_to_alex_moreno": 0.0358,
+        "send_to_alexandra_lind": 0.3084
+      },
+      "latency_ms": 114.1
+    },
+    {
+      "id": "hard-opus-b-ambiguous-11",
+      "tier": "hard",
+      "predicted": "cannot_determine",
+      "correct": true,
+      "probabilities": {
+        "cannot_determine": 0.9496,
+        "grade_correct": 0.0352,
+        "grade_should_be_higher": 0.0151
+      },
+      "latency_ms": 128.2
+    },
+    {
+      "id": "hard-opus-b-ambiguous-13",
+      "tier": "hard",
+      "predicted": "cannot_determine",
+      "correct": true,
+      "probabilities": {
+        "cannot_determine": 0.994,
+        "charge_data_team": 0.0021,
+        "charge_platform_team": 0.0014,
+        "split_50_50": 0.0025
+      },
+      "latency_ms": 160.0
+    },
+    {
+      "id": "hard-opus-b-multi_hop-03",
+      "tier": "hard",
+      "predicted": "tier2_department_head",
+      "correct": false,
+      "probabilities": {
+        "tier1_team_lead": 0.0448,
+        "tier2_department_head": 0.5322,
+        "tier3_cfo": 0.2477,
+        "tier4_board": 0.1752
+      },
+      "latency_ms": 897.1
+    },
+    {
+      "id": "hard-opus-b-multi_hop-04",
+      "tier": "hard",
+      "predicted": "no_page_ticket_only",
+      "correct": false,
+      "probabilities": {
+        "ana": 0.1203,
+        "bjorn": 0.0938,
+        "chen": 0.2511,
+        "dmitri": 0.0225,
+        "esra": 0.0319,
+        "no_page_ticket_only": 0.4804
+      },
+      "latency_ms": 662.4
+    },
+    {
+      "id": "hard-opus-b-multi_hop-05",
+      "tier": "hard",
+      "predicted": "2",
+      "correct": true,
+      "probabilities": {
+        "0": 0.1544,
+        "1": 0.1606,
+        "2": 0.3426,
+        "3": 0.2877,
+        "4": 0.0546
+      },
+      "latency_ms": 756.0
+    },
+    {
+      "id": "hard-opus-b-multi_hop-07",
+      "tier": "hard",
+      "predicted": "credit_50_percent",
+      "correct": false,
+      "probabilities": {
+        "credit_10_percent": 0.0751,
+        "credit_20_percent": 0.096,
+        "credit_25_percent": 0.2365,
+        "credit_50_percent": 0.4266,
+        "credit_full_month": 0.1317,
+        "no_credit": 0.0342
+      },
+      "latency_ms": 784.8
+    },
+    {
+      "id": "hard-opus-b-multi_hop-08",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.7541,
+        "no": 0.2459
+      },
+      "latency_ms": 656.6
+    },
+    {
+      "id": "hard-opus-b-probability-01",
+      "tier": "hard",
+      "predicted": "merchant_wins",
+      "correct": true,
+      "probabilities": {
+        "customer_wins": 0.3412,
+        "customer_withdraws": 0.0191,
+        "merchant_wins": 0.6397
+      },
+      "latency_ms": 552.1
+    },
+    {
+      "id": "hard-opus-b-probability-02",
+      "tier": "hard",
+      "predicted": "bad_push",
+      "correct": false,
+      "probabilities": {
+        "bad_push": 0.4777,
+        "database_hardware": 0.0568,
+        "upstream_provider": 0.4656
+      },
+      "latency_ms": 140.6
+    },
+    {
+      "id": "hard-opus-b-probability-03",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.2367,
+        "no": 0.7633
+      },
+      "latency_ms": 349.2
+    },
+    {
+      "id": "hard-opus-b-probability-04",
+      "tier": "hard",
+      "predicted": "attended",
+      "correct": true,
+      "probabilities": {
+        "attended": 0.8446,
+        "late_cancellation": 0.0587,
+        "no_show": 0.0967
+      },
+      "latency_ms": 163.2
+    },
+    {
+      "id": "hard-opus-b-probability-06",
+      "tier": "hard",
+      "predicted": "overturned",
+      "correct": false,
+      "probabilities": {
+        "modified": 0.114,
+        "overturned": 0.7312,
+        "upheld": 0.1548
+      },
+      "latency_ms": 302.1
+    },
+    {
+      "id": "hard-opus-b-tradeoff-01",
+      "tier": "hard",
+      "predicted": "escalate_to_security",
+      "correct": false,
+      "probabilities": {
+        "escalate_to_engineering": 0.3329,
+        "escalate_to_security": 0.6271,
+        "page_oncall": 0.0028,
+        "process_refund": 0.0306,
+        "send_kb_article": 0.0065
+      },
+      "latency_ms": 229.8
+    },
+    {
+      "id": "hard-opus-b-tradeoff-03",
+      "tier": "hard",
+      "predicted": "order_b",
+      "correct": true,
+      "probabilities": {
+        "order_a": 0.2039,
+        "order_b": 0.652,
+        "order_c": 0.005,
+        "order_d": 0.139
+      },
+      "latency_ms": 212.0
+    },
+    {
+      "id": "hard-opus-b-tradeoff-06",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9442,
+        "no": 0.0558
+      },
+      "latency_ms": 217.2
+    },
+    {
+      "id": "hard-opus-b-tradeoff-07",
+      "tier": "hard",
+      "predicted": "p0_fix_24h",
+      "correct": true,
+      "probabilities": {
+        "out_of_scope": 0.0153,
+        "p0_fix_24h": 0.7858,
+        "p1_fix_7d": 0.1504,
+        "p2_fix_30d": 0.0356,
+        "p3_backlog": 0.0128
+      },
+      "latency_ms": 197.8
+    },
+    {
+      "id": "hard-opus-b-tradeoff-08",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.3651,
+        "no": 0.6349
+      },
+      "latency_ms": 162.9
+    },
+    {
+      "id": "hard-opus-b-tradeoff-12",
+      "tier": "hard",
+      "predicted": "refund_now",
+      "correct": true,
+      "probabilities": {
+        "deny_refund": 0.1521,
+        "escalate_to_fraud_team": 0.0046,
+        "offer_store_credit": 0.0086,
+        "refund_now": 0.7135,
+        "wait_for_inspection": 0.1212
+      },
+      "latency_ms": 162.5
+    },
+    {
+      "id": "hard-opus-c-long_policy-02",
+      "tier": "hard",
+      "predicted": "erase_but_retain_transaction_records",
+      "correct": true,
+      "probabilities": {
+        "erase_all": 0.2737,
+        "erase_but_retain_transaction_records": 0.6927,
+        "erase_marketing_only": 0.0157,
+        "reject_unverified_request": 0.0066,
+        "restrict_all_pending_legal_hold": 0.0113
+      },
+      "latency_ms": 1145.6
+    },
+    {
+      "id": "hard-opus-c-long_policy-03",
+      "tier": "hard",
+      "predicted": "eur_0",
+      "correct": false,
+      "probabilities": {
+        "eur_0": 0.2925,
+        "eur_150": 0.0441,
+        "eur_200": 0.2627,
+        "eur_300": 0.1454,
+        "eur_400": 0.235,
+        "eur_600": 0.0203
+      },
+      "latency_ms": 1108.2
+    },
+    {
+      "id": "hard-opus-c-long_policy-04",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.736,
+        "no": 0.264
+      },
+      "latency_ms": 1050.1
+    },
+    {
+      "id": "hard-opus-c-long_policy-05",
+      "tier": "hard",
+      "predicted": "2",
+      "correct": false,
+      "probabilities": {
+        "0": 0.2831,
+        "1": 0.2518,
+        "2": 0.3731,
+        "3": 0.092
+      },
+      "latency_ms": 1006.6
+    },
+    {
+      "id": "hard-opus-c-long_policy-08",
+      "tier": "hard",
+      "predicted": "1",
+      "correct": true,
+      "probabilities": {
+        "0": 0.0306,
+        "1": 0.5492,
+        "2": 0.3634,
+        "3": 0.0568
+      },
+      "latency_ms": 1025.4
+    },
+    {
+      "id": "hard-opus-c-long_policy-10",
+      "tier": "hard",
+      "predicted": "credit_minus_restocking_fee",
+      "correct": true,
+      "probabilities": {
+        "credit_minus_restocking_fee": 0.588,
+        "full_credit": 0.2056,
+        "reject_return": 0.1419,
+        "repair_or_replace_only": 0.0646
+      },
+      "latency_ms": 1153.7
+    },
+    {
+      "id": "hard-opus-c-long_policy-11",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.5859,
+        "no": 0.4141
+      },
+      "latency_ms": 1079.6
+    },
+    {
+      "id": "hard-opus-c-probability-03",
+      "tier": "hard",
+      "predicted": "kuznets_technik",
+      "correct": true,
+      "probabilities": {
+        "halvorsen_polymer": 0.3902,
+        "kuznets_technik": 0.4482,
+        "ortega_seal_works": 0.1616
+      },
+      "latency_ms": 145.1
+    },
+    {
+      "id": "hard-opus-c-temporal_numeric-02",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.1389,
+        "no": 0.8611
+      },
+      "latency_ms": 264.3
+    },
+    {
+      "id": "hard-opus-c-temporal_numeric-03",
+      "tier": "hard",
+      "predicted": "eur_692_00",
+      "correct": true,
+      "probabilities": {
+        "eur_617_00": 0.0519,
+        "eur_688_00": 0.1919,
+        "eur_692_00": 0.4411,
+        "eur_693_90": 0.2818,
+        "eur_812_00": 0.0333
+      },
+      "latency_ms": 231.0
+    },
+    {
+      "id": "hard-opus-c-temporal_numeric-04",
+      "tier": "hard",
+      "predicted": "usd_2303_01",
+      "correct": false,
+      "probabilities": {
+        "usd_2222_50": 0.0389,
+        "usd_2303_01": 0.6218,
+        "usd_2303_33": 0.2174,
+        "usd_2335_00": 0.0731,
+        "usd_2340_00": 0.0488
+      },
+      "latency_ms": 202.4
+    },
+    {
+      "id": "hard-opus-c-temporal_numeric-06",
+      "tier": "hard",
+      "predicted": "sep_15_office_chair",
+      "correct": false,
+      "probabilities": {
+        "none_declined": 0.3634,
+        "sep_15_office_chair": 0.4365,
+        "sep_16_taxi": 0.0337,
+        "sep_17_parking": 0.0461,
+        "sep_18_book_set": 0.064,
+        "sep_21_client_dinner": 0.0563
+      },
+      "latency_ms": 269.0
+    },
+    {
+      "id": "hard-opus-c-temporal_numeric-08",
+      "tier": "hard",
+      "predicted": "eur_513_69",
+      "correct": false,
+      "probabilities": {
+        "eur_497_40": 0.093,
+        "eur_498_81": 0.0662,
+        "eur_506_06": 0.271,
+        "eur_513_69": 0.3405,
+        "eur_532_01": 0.2293
+      },
+      "latency_ms": 265.6
+    },
+    {
+      "id": "hard-opus-c-temporal_numeric-12",
+      "tier": "hard",
+      "predicted": "expired_30_month_cap",
+      "correct": true,
+      "probabilities": {
+        "covered": 0.1242,
+        "expired_24_month_term": 0.1711,
+        "expired_30_month_cap": 0.7047
+      },
+      "latency_ms": 226.8
+    },
+    {
+      "id": "hard-sol-a-adversarial-01",
+      "tier": "hard",
+      "predicted": "deny_missing_approval",
+      "correct": true,
+      "probabilities": {
+        "deny_inactive_user": 0.0033,
+        "deny_missing_approval": 0.9439,
+        "grant_access": 0.0095,
+        "grant_owner_exception": 0.0433
+      },
+      "latency_ms": 83.5
+    },
+    {
+      "id": "hard-sol-a-adversarial-06",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0119,
+        "no": 0.9881
+      },
+      "latency_ms": 76.1
+    },
+    {
+      "id": "hard-sol-a-adversarial-07",
+      "tier": "hard",
+      "predicted": "retain_until_2031",
+      "correct": true,
+      "probabilities": {
+        "delete_now": 0.0228,
+        "needs_signature_review": 0.0018,
+        "retain_indefinitely": 0.0362,
+        "retain_until_2031": 0.9392
+      },
+      "latency_ms": 81.9
+    },
+    {
+      "id": "hard-sol-a-adversarial-08",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.9924,
+        "no": 0.0076
+      },
+      "latency_ms": 67.2
+    },
+    {
+      "id": "hard-sol-a-adversarial-09",
+      "tier": "hard",
+      "predicted": "2",
+      "correct": true,
+      "probabilities": {
+        "0": 0.0321,
+        "1": 0.4102,
+        "2": 0.5502,
+        "3": 0.0075
+      },
+      "latency_ms": 67.9
+    },
+    {
+      "id": "hard-sol-a-adversarial-11",
+      "tier": "hard",
+      "predicted": "standard_research",
+      "correct": true,
+      "probabilities": {
+        "ethics_review": 0.0175,
+        "major_grants": 0.0016,
+        "manual_hold": 0.0049,
+        "standard_research": 0.976
+      },
+      "latency_ms": 90.2
+    },
+    {
+      "id": "hard-sol-a-multi_hop-01",
+      "tier": "hard",
+      "predicted": "accept_s2_dusk",
+      "correct": true,
+      "probabilities": {
+        "accept_s2_dusk": 0.9325,
+        "reject_cutoff": 0.0343,
+        "reject_tier": 0.0161,
+        "reroute_s3": 0.0172
+      },
+      "latency_ms": 669.3
+    },
+    {
+      "id": "hard-sol-a-multi_hop-02",
+      "tier": "hard",
+      "predicted": "security_primary",
+      "correct": true,
+      "probabilities": {
+        "executive_bridge": 0.0052,
+        "heron_q2": 0.0028,
+        "insufficient_information": 0.0351,
+        "security_primary": 0.9569
+      },
+      "latency_ms": 665.6
+    },
+    {
+      "id": "hard-sol-a-multi_hop-05",
+      "tier": "hard",
+      "predicted": "pay_manager_approved",
+      "correct": false,
+      "probabilities": {
+        "pay_manager_approved": 0.7396,
+        "reject_category": 0.0308,
+        "require_director": 0.1987,
+        "require_finance_board": 0.0309
+      },
+      "latency_ms": 648.0
+    },
+    {
+      "id": "hard-sol-a-multi_hop-07",
+      "tier": "hard",
+      "predicted": "deny_prerequisite",
+      "correct": false,
+      "probabilities": {
+        "admit": 0.0511,
+        "deny_prerequisite": 0.8839,
+        "deny_score": 0.0435,
+        "manual_equivalency": 0.0215
+      },
+      "latency_ms": 643.9
+    },
+    {
+      "id": "hard-sol-a-multi_hop-08",
+      "tier": "hard",
+      "predicted": "central_engineering",
+      "correct": true,
+      "probabilities": {
+        "central_engineering": 0.6433,
+        "insufficient_log": 0.0211,
+        "local_maintenance": 0.3305,
+        "safety_shutdown": 0.0051
+      },
+      "latency_ms": 624.6
+    },
+    {
+      "id": "hard-sol-a-multi_hop-09",
+      "tier": "hard",
+      "predicted": "require_steward",
+      "correct": true,
+      "probabilities": {
+        "confirm_l3": 0.0262,
+        "reject_capacity": 0.2572,
+        "require_steward": 0.4404,
+        "switch_l4": 0.2763
+      },
+      "latency_ms": 619.7
+    },
+    {
+      "id": "hard-sol-a-multi_hop-10",
+      "tier": "hard",
+      "predicted": "reduce_to_30_days",
+      "correct": false,
+      "probabilities": {
+        "approve_45_days": 0.1963,
+        "deny_sensitive": 0.3107,
+        "needs_field_review": 0.0296,
+        "reduce_to_30_days": 0.4633
+      },
+      "latency_ms": 647.0
+    },
+    {
+      "id": "hard-sol-a-multi_hop-12",
+      "tier": "hard",
+      "predicted": "needs_authentication",
+      "correct": true,
+      "probabilities": {
+        "covered_recurrence": 0.0296,
+        "expired": 0.0767,
+        "needs_authentication": 0.8888,
+        "wrong_issue_class": 0.0048
+      },
+      "latency_ms": 621.0
+    },
+    {
+      "id": "hard-sol-a-trap-02",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0031,
+        "no": 0.9969
+      },
+      "latency_ms": 90.6
+    },
+    {
+      "id": "hard-sol-a-trap-04",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0046,
+        "no": 0.9954
+      },
+      "latency_ms": 65.4
+    },
+    {
+      "id": "hard-sol-a-trap-05",
+      "tier": "hard",
+      "predicted": "0",
+      "correct": true,
+      "probabilities": {
+        "0": 0.8066,
+        "1": 0.0166,
+        "2": 0.1723,
+        "3": 0.0045
+      },
+      "latency_ms": 97.3
+    },
+    {
+      "id": "hard-sol-a-trap-06",
+      "tier": "hard",
+      "predicted": "keep_open_unresolved",
+      "correct": true,
+      "probabilities": {
+        "await_internal_metrics": 0.0049,
+        "close_agent_verified": 0.001,
+        "close_confirmed": 0.001,
+        "keep_open_unresolved": 0.9932
+      },
+      "latency_ms": 94.8
+    },
+    {
+      "id": "hard-sol-a-trap-08",
+      "tier": "hard",
+      "predicted": "late",
+      "correct": true,
+      "probabilities": {
+        "canceled": 0.0022,
+        "indeterminate": 0.0002,
+        "late": 0.9971,
+        "on_time": 0.0004
+      },
+      "latency_ms": 80.9
+    },
+    {
+      "id": "hard-sol-a-trap-10",
+      "tier": "hard",
+      "predicted": "blocked_second_review",
+      "correct": true,
+      "probabilities": {
+        "blocked_failed_test": 0.0016,
+        "blocked_second_review": 0.9952,
+        "ready_one_review": 0.0021,
+        "ready_two_reviews": 0.001
+      },
+      "latency_ms": 61.9
+    },
+    {
+      "id": "hard-sol-a-trap-13",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0058,
+        "no": 0.9942
+      },
+      "latency_ms": 67.2
+    },
+    {
+      "id": "hard-sol-a-trap-15",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.6949,
+        "no": 0.3051
+      },
+      "latency_ms": 91.9
+    },
+    {
+      "id": "hard-sol-b-judge_hard-01",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.8745,
+        "no": 0.1255
+      },
+      "latency_ms": 82.3
+    },
+    {
+      "id": "hard-sol-b-judge_hard-02",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.9392,
+        "no": 0.0608
+      },
+      "latency_ms": 65.1
+    },
+    {
+      "id": "hard-sol-b-judge_hard-05",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.7391,
+        "no": 0.2609
+      },
+      "latency_ms": 67.9
+    },
+    {
+      "id": "hard-sol-b-judge_hard-08",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.9315,
+        "no": 0.0685
+      },
+      "latency_ms": 66.9
+    },
+    {
+      "id": "hard-sol-b-judge_hard-10",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.6661,
+        "no": 0.3339
+      },
+      "latency_ms": 73.8
+    },
+    {
+      "id": "hard-sol-b-judge_hard-14",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0114,
+        "no": 0.9886
+      },
+      "latency_ms": 77.6
+    },
+    {
+      "id": "hard-sol-b-judge_hard-15",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.938,
+        "no": 0.062
+      },
+      "latency_ms": 65.6
+    },
+    {
+      "id": "hard-sol-b-judge_hard-18",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.9686,
+        "no": 0.0314
+      },
+      "latency_ms": 60.4
+    },
+    {
+      "id": "hard-sol-b-long_policy-01",
+      "tier": "hard",
+      "predicted": "approve_lodging_only",
+      "correct": false,
+      "probabilities": {
+        "approve_all": 0.0808,
+        "approve_lodging_only": 0.4313,
+        "approve_meals_only": 0.1092,
+        "reject_entire_claim": 0.3787
+      },
+      "latency_ms": 849.7
+    },
+    {
+      "id": "hard-sol-b-long_policy-02",
+      "tier": "hard",
+      "predicted": "deny_current_export",
+      "correct": true,
+      "probabilities": {
+        "analytics_owner_only": 0.0148,
+        "deny_current_export": 0.9456,
+        "privacy_and_security": 0.0185,
+        "privacy_only": 0.0211
+      },
+      "latency_ms": 765.7
+    },
+    {
+      "id": "hard-sol-b-long_policy-05",
+      "tier": "hard",
+      "predicted": "delete_only_profile",
+      "correct": false,
+      "probabilities": {
+        "delete_everything": 0.0183,
+        "delete_nothing": 0.0212,
+        "delete_only_profile": 0.5168,
+        "delete_profile_omar_april_and_table": 0.4437
+      },
+      "latency_ms": 747.3
+    },
+    {
+      "id": "hard-sol-b-long_policy-06",
+      "tier": "hard",
+      "predicted": "east_ward",
+      "correct": true,
+      "probabilities": {
+        "east_ward": 0.5763,
+        "harbor_neighbors": 0.0294,
+        "no_award": 0.0858,
+        "river_arts": 0.3085
+      },
+      "latency_ms": 792.8
+    },
+    {
+      "id": "hard-sol-b-routing_hard-01",
+      "tier": "hard",
+      "predicted": "office_file_repair",
+      "correct": true,
+      "probabilities": {
+        "data_pipeline": 0.0012,
+        "desktop_support": 0.0007,
+        "finance_review": 0.0007,
+        "office_file_repair": 0.9926,
+        "spreadsheet_formula": 0.0048
+      },
+      "latency_ms": 90.4
+    },
+    {
+      "id": "hard-sol-b-routing_hard-02",
+      "tier": "hard",
+      "predicted": "ledger_reconciliation",
+      "correct": true,
+      "probabilities": {
+        "customer_support": 0.0006,
+        "fraud_review": 0.0002,
+        "ledger_reconciliation": 0.998,
+        "mobile_app": 0.0005,
+        "payment_disputes": 0.0007
+      },
+      "latency_ms": 82.2
+    },
+    {
+      "id": "hard-sol-b-routing_hard-03",
+      "tier": "hard",
+      "predicted": "network_dns",
+      "correct": true,
+      "probabilities": {
+        "api_platform": 0.0091,
+        "authoritative_dns": 0.0111,
+        "endpoint_devices": 0.0606,
+        "network_dns": 0.9128,
+        "tls_certificates": 0.0063
+      },
+      "latency_ms": 81.9
+    },
+    {
+      "id": "hard-sol-b-routing_hard-07",
+      "tier": "hard",
+      "predicted": "release_notarization",
+      "correct": true,
+      "probabilities": {
+        "ci_infrastructure": 0.0028,
+        "code_signing": 0.0151,
+        "endpoint_security": 0.0013,
+        "macos_runtime": 0.0017,
+        "release_notarization": 0.9791
+      },
+      "latency_ms": 78.6
+    },
+    {
+      "id": "hard-sol-b-routing_hard-09",
+      "tier": "hard",
+      "predicted": "source_access",
+      "correct": true,
+      "probabilities": {
+        "git_client": 0.0025,
+        "identity_login": 0.0007,
+        "repository_admin": 0.0007,
+        "source_access": 0.9946,
+        "vpn_network": 0.0016
+      },
+      "latency_ms": 80.4
+    },
+    {
+      "id": "hard-sol-b-temporal_numeric-01",
+      "tier": "hard",
+      "predicted": "late_by_2h_or_more",
+      "correct": false,
+      "probabilities": {
+        "before_open": 0.1209,
+        "late_by_2h_or_more": 0.3589,
+        "late_by_under_2h": 0.2705,
+        "within_window": 0.2497
+      },
+      "latency_ms": 78.8
+    },
+    {
+      "id": "hard-sol-b-temporal_numeric-02",
+      "tier": "hard",
+      "predicted": "at_least_100gb_below",
+      "correct": false,
+      "probabilities": {
+        "at_least_100gb_below": 0.2727,
+        "exactly_equal": 0.2434,
+        "over_limit": 0.2621,
+        "under_100gb_below": 0.2218
+      },
+      "latency_ms": 81.2
+    },
+    {
+      "id": "hard-sol-b-temporal_numeric-03",
+      "tier": "hard",
+      "predicted": "9_credits",
+      "correct": true,
+      "probabilities": {
+        "12_credits": 0.3665,
+        "15_credits": 0.1044,
+        "6_credits": 0.1272,
+        "9_credits": 0.4019
+      },
+      "latency_ms": 66.8
+    },
+    {
+      "id": "hard-sol-b-temporal_numeric-04",
+      "tier": "hard",
+      "predicted": "narrow_fail",
+      "correct": false,
+      "probabilities": {
+        "clear_fail": 0.3746,
+        "narrow_fail": 0.4762,
+        "pass": 0.1492
+      },
+      "latency_ms": 75.5
+    },
+    {
+      "id": "hard-sol-c-judge_hard-03",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.7532,
+        "no": 0.2468
+      },
+      "latency_ms": 113.2
+    },
+    {
+      "id": "hard-sol-c-judge_hard-05",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.6953,
+        "no": 0.3047
+      },
+      "latency_ms": 99.1
+    },
+    {
+      "id": "hard-sol-c-judge_hard-07",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.9162,
+        "no": 0.0838
+      },
+      "latency_ms": 93.5
+    },
+    {
+      "id": "hard-sol-c-judge_hard-08",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.7255,
+        "no": 0.2745
+      },
+      "latency_ms": 92.2
+    },
+    {
+      "id": "hard-sol-c-judge_hard-09",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.8351,
+        "no": 0.1649
+      },
+      "latency_ms": 97.9
+    },
+    {
+      "id": "hard-sol-c-judge_hard-10",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.8858,
+        "no": 0.1142
+      },
+      "latency_ms": 108.9
+    },
+    {
+      "id": "hard-sol-c-judge_hard-11",
+      "tier": "hard",
+      "predicted": "no",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.0178,
+        "no": 0.9822
+      },
+      "latency_ms": 97.4
+    },
+    {
+      "id": "hard-sol-c-judge_hard-13",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": false,
+      "probabilities": {
+        "yes": 0.7359,
+        "no": 0.2641
+      },
+      "latency_ms": 96.7
+    },
+    {
+      "id": "hard-sol-c-judge_hard-15",
+      "tier": "hard",
+      "predicted": "yes",
+      "correct": true,
+      "probabilities": {
+        "yes": 0.959,
+        "no": 0.041
+      },
+      "latency_ms": 82.1
+    },
+    {
+      "id": "hard-sol-c-multi_hop-07",
+      "tier": "hard",
+      "predicted": "programme_review",
+      "correct": true,
+      "probabilities": {
+        "partial_release": 0.018,
+        "programme_review": 0.8303,
+        "reject_draw": 0.0308,
+        "release_draw": 0.1209
+      },
+      "latency_ms": 727.0
+    },
+    {
+      "id": "hard-sol-c-multi_hop-09",
+      "tier": "hard",
+      "predicted": "bus_substitution",
+      "correct": true,
+      "probabilities": {
+        "bus_substitution": 0.8465,
+        "call_fen_cross": 0.0785,
+        "pass_fen_cross": 0.0434,
+        "terminate_oakmere": 0.0315
+      },
+      "latency_ms": 753.7
+    },
+    {
+      "id": "hard-sol-c-multi_hop-11",
+      "tier": "hard",
+      "predicted": "coverage_excluded",
+      "correct": true,
+      "probabilities": {
+        "adjuster_referral": 0.187,
+        "coverage_confirmed": 0.1333,
+        "coverage_excluded": 0.5968,
+        "documentation_needed": 0.0829
+      },
+      "latency_ms": 792.2
+    },
+    {
+      "id": "hard-sol-c-multi_hop-12",
+      "tier": "hard",
+      "predicted": "conservation_hold",
+      "correct": true,
+      "probabilities": {
+        "conservation_hold": 0.9704,
+        "deny_request": 0.0033,
+        "digital_copy_only": 0.001,
+        "supervised_delivery": 0.0253
+      },
+      "latency_ms": 145.3
+    },
+    {
+      "id": "hard-sol-c-multi_hop-13",
+      "tier": "hard",
+      "predicted": "normal_release",
+      "correct": true,
+      "probabilities": {
+        "engineering_review": 0.004,
+        "normal_release": 0.9894,
+        "rework": 0.0045,
+        "scrap_lot": 0.0022
+      },
+      "latency_ms": 773.4
+    }
+  ]
+}

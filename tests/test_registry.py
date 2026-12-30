@@ -21,10 +21,13 @@ def test_catalog_uses_immutable_unique_revisions_and_has_no_shared_mutation():
         "decoder",
         "demo",
         "onnx",
+        "saif",
+        "saif_torch",
         "qwen35",
         "lfm25",
         "qwen35_4b",
         "lfm25_26b",
+        "lightning",
     }
     for model in models:
         if model["name"] not in {"demo", "onnx"}:
@@ -49,7 +52,9 @@ def test_creating_backend_does_not_import_heavy_dependencies():
     ("system", "machine", "available", "expected"),
     [
         ("Darwin", "arm64", 64e9, "lightning"),
-        ("Darwin", "arm64", 3e9, "qwen35"),
+        ("Darwin", "arm64", 4.5e9, "saif"),
+        ("Darwin", "arm64", 3e9, "base"),
+        ("Darwin", "arm64", 2e9, "tiny"),
         ("Linux", "x86_64", 64e9, "base"),
     ],
 )
@@ -66,6 +71,40 @@ def test_auto_follows_the_evidence_and_free_memory(
     assert backend.name == expected
     assert backend.model_id == MODEL_SPECS[expected]["model_id"]
     assert isinstance(backend, DecisionBackend)
+
+
+def test_explicit_qwen35_and_saif_device_routing():
+    from opendecision.backends.decision_mlx import DecisionMLXBackend
+    from opendecision.backends.decoder import DecoderBackend
+
+    q35 = create_backend("qwen35")
+    assert q35.name == "qwen35"
+    assert q35.model_id == MODEL_SPECS["qwen35"]["model_id"]
+    assert create_backend("qwen3.5").model_id == q35.model_id
+
+    saif_mlx = create_backend("saif")
+    assert isinstance(saif_mlx, DecisionMLXBackend)
+    assert saif_mlx.name == "saif"
+    assert saif_mlx.model_id == MODEL_SPECS["saif"]["model_id"]
+    assert saif_mlx.two_way is True
+    assert saif_mlx.prompt_format == "saif-di-v1"
+    assert create_backend("saif-2b").model_id == saif_mlx.model_id
+    assert create_backend("saif-2b-r3").model_id == saif_mlx.model_id
+
+    for dev in ("cpu", "cuda"):
+        saif_pt = create_backend("saif", device=dev)
+        assert isinstance(saif_pt, DecoderBackend)
+        assert not isinstance(saif_pt, DecisionMLXBackend)
+        assert saif_pt.name == "saif_torch"
+        assert saif_pt.model_id == MODEL_SPECS["saif_torch"]["model_id"]
+        assert saif_pt.max_length == 8192
+        assert saif_pt.two_way is True
+        assert saif_pt.prompt_format == "saif-di-v1"
+
+    explicit_pt = create_backend("saif_torch", device="mps")
+    assert isinstance(explicit_pt, DecoderBackend)
+    assert explicit_pt.name == "saif_torch"
+    assert explicit_pt.model_id == "GyrTech/saif-2b-r3"
 
 
 def test_unknown_backend_is_actionable():
