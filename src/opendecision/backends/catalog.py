@@ -25,7 +25,23 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "parameters": 149_607_171,
         "weights_bytes": 598_442_860,
         "context_limit": 2048,
-        "description": "ModernBERT NLI baseline; English; portable CPU fallback for auto.",
+        "description": "ModernBERT NLI baseline; English; retained NLI verifier.",
+    },
+    "largha": {
+        "name": "largha",
+        "model_id": "Phocinae/Phocinae-Largha-150M-v1",
+        "revision": "a57030322df13c8c55ab7a99b8b7b176e2c5aa85",
+        "family": "largha",
+        "license": "Apache-2.0",
+        "parameters": 144_292_870,
+        "weights_bytes": 288_603_268,
+        # Isolated CPU float32 model footprint (1.37 GB total process RSS minus 512 MiB runtime overhead).
+        "memory_bytes": 830_000_000,
+        "context_limit": 8192,
+        "description": (
+            "Phocinae-Largha-150M-v1 typed decision encoder (mmBERT-small + 2-layer marker head); "
+            "single-pass CPU/ONNX default."
+        ),
     },
     "smart": {
         "name": "smart",
@@ -158,6 +174,24 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "description": (
             "H2O-Lightning 4B v2.0.6, a decision-trained Qwen3.5 4B, MLX affine Q4; "
             "scored two-way under its Cygnet v2 training prompt."
+        ),
+    },
+    "lightning_torch": {
+        "name": "lightning_torch",
+        "model_id": "h2oai/h2o-lightning-4b",
+        "revision": "16910602afefc1ac381cc2a2e6f4fd51856b8ac4",
+        "family": "decoder",
+        "license": "Apache-2.0",
+        "parameters": 4_000_000_000,
+        "weights_bytes": 9_319_828_160,
+        # Peak bf16 GPU memory budget for >= 10 GB CUDA auto selection.
+        "memory_bytes": 10_000_000_000,
+        "context_limit": 32768,
+        "two_way": True,
+        "prompt_format": "cygnet-trimmed-v2",
+        "description": (
+            "H2O-Lightning 4B v2.0.6, decision-trained Qwen3.5 4B (PyTorch bf16/fp32); "
+            ">=10 GB CUDA decision backend."
         ),
     },
     "lightning_vision": {

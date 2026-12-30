@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
 import platform
+import sys
 from pathlib import Path
 from typing import Any
 
+from opendecision import memory
 from opendecision.backends.base import DecisionBackend
 from opendecision.backends.catalog import (
     MODEL_SPECS,
@@ -14,18 +18,22 @@ from opendecision.backends.catalog import (
     backend_options,
 )
 from opendecision.errors import BackendError
-from opendecision.memory import check_memory
 
 # Do not fetch pickle weights, Python modules, unrelated ONNX variants, or assets.
 DOWNLOAD_PATTERNS = [
     ".gitattributes",
     "config.json",
+    "encoder/config.json",
+    "rl_agent_config.json",
     "model.safetensors",
     "model-*.safetensors",
     "model.safetensors.index.json",
     "tokenizer.json",
     "tokenizer_config.json",
     "special_tokens_map.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/tokenizer_config.json",
+    "tokenizer/special_tokens_map.json",
     "added_tokens.json",
     "vocab.json",
     "vocab.txt",
@@ -38,43 +46,101 @@ DOWNLOAD_PATTERNS = [
     "processor_config.json",
     "video_preprocessor_config.json",
     "README.md",
+    "MODEL_CARD.md",
     "LICENSE*",
     "NOTICE*",
 ]
 
+# Free VRAM thresholds (bytes) for discrete CUDA auto selection.
+CUDA_LIGHTNING_VRAM_BYTES = 10_000_000_000
+CUDA_SAIF_VRAM_BYTES = 5_000_000_000
+
+
+def _cuda_available() -> bool:
+    """Detect active CUDA availability without importing ``torch`` on CPU/Mac hosts."""
+    torch_mod = sys.modules.get("torch")
+    if torch_mod is None and (
+        os.name == "nt" or Path("/dev/nvidiactl").exists() or Path("/proc/driver/nvidia").exists()
+    ):
+        if importlib.util.find_spec("torch") is not None:
+            try:
+                import torch as torch_mod  # type: ignore[no-redef]
+            except Exception:
+                torch_mod = None
+    if torch_mod is None:
+        return False
+    try:
+        cuda = getattr(torch_mod, "cuda", None)
+        return bool(cuda is not None and cuda.is_available())
+    except Exception:
+        return False
+
 
 def default_model(device: str = "auto") -> str:
-    """The model ``auto`` resolves to on this machine.
+    """The model ``auto`` resolves to on this machine and target device.
 
-    Apple silicon gets ``lightning``, the decision-trained 4B model: 208 of the
-    231 public benchmark items and 0.946 objective accuracy on the committed
-    test split. When free memory cannot hold it, ``auto`` falls back to ``saif``
-    (pure-text Apache-2.0 2B decision merge, 2.42 GB peak) and then to ``base``
-    or ``tiny`` rather than refusing to start. Every other platform keeps the
-    portable baseline, which needs no MLX runtime.
+    - **Apple silicon** (``device`` in ``{"auto", "mps"}``): ``lightning`` -> ``saif``
+      -> ``largha`` -> ``tiny`` according to free unified memory.
+    - **CUDA** (``device == "cuda"`` / ``"cuda:<idx>"`` or ``device == "auto"`` with
+      CUDA available): ``>= 10 GB`` free VRAM -> ``lightning_torch``, ``5–10 GB`` ->
+      ``saif_torch``, ``< 5 GB`` -> ``largha`` (falling back to ``tiny`` when free
+      VRAM is below ``largha``'s footprint).
+    - **CPU / other off-Mac devices**: ``largha`` when free RAM holds it, else ``tiny``.
     """
     apple = platform.system() == "Darwin" and platform.machine() == "arm64"
-    if not (apple and device in {"auto", "mps"}):
-        return "base"
-    for candidate in ("lightning", "saif", "base"):
-        try:
-            check_memory(MODEL_SPECS[candidate])
-            return candidate
-        except BackendError:
-            continue
-    return "tiny"
+    if apple and device in {"auto", "mps"}:
+        avail = memory.available_memory_bytes("mps")
+        for candidate in ("lightning", "saif", "largha"):
+            try:
+                memory.check_memory(MODEL_SPECS[candidate], available=avail)
+                return candidate
+            except BackendError:
+                continue
+        return "tiny"
+
+    is_cuda = (
+        device == "cuda"
+        or device.startswith("cuda:")
+        or (not apple and device == "auto" and _cuda_available())
+    )
+    if is_cuda:
+        if os.environ.get("OPENDECISION_SKIP_MEMORY_CHECK") == "1":
+            return "lightning_torch"
+        cuda_device = device if (device == "cuda" or device.startswith("cuda:")) else "cuda"
+        avail = memory.available_memory_bytes(cuda_device)
+        if avail is None:
+            return "lightning_torch"
+        largha_vram = int(MODEL_SPECS["largha"]["memory_bytes"])
+        for candidate, floor in (
+            ("lightning_torch", CUDA_LIGHTNING_VRAM_BYTES),
+            ("saif_torch", CUDA_SAIF_VRAM_BYTES),
+            ("largha", largha_vram),
+        ):
+            if avail >= floor:
+                return candidate
+        return "tiny"
+
+    avail = memory.available_memory_bytes("cpu")
+    try:
+        memory.check_memory(MODEL_SPECS["largha"], available=avail)
+        return "largha"
+    except BackendError:
+        return "tiny"
 
 
 def _resolve_name(name: str, device: str = "auto") -> str:
     aliases = {
-        "auto": "base",
+        "auto": "largha",
         "bge": "multilingual",
         "modernbert": "base",
         "deberta": "tiny",
+        "phocinae": "largha",
+        "largha-150m": "largha",
         "qwen": "decoder",
         "qwen3.5": "qwen35",
         "lfm": "lfm25",
         "h2o": "lightning",
+        "lightning-torch": "lightning_torch",
         "saif-2b": "saif",
         "saif-2b-r3": "saif",
         "saif-torch": "saif_torch",
@@ -82,12 +148,15 @@ def _resolve_name(name: str, device: str = "auto") -> str:
     if name == "auto":
         return default_model(device)
     resolved = aliases.get(name, name)
-    if resolved == "saif" and device in {"cuda", "cpu"}:
+    if resolved == "saif" and (device in {"cuda", "cpu"} or device.startswith("cuda:")):
         return "saif_torch"
+    if resolved == "lightning" and (device == "cuda" or device.startswith("cuda:")):
+        return "lightning_torch"
     if resolved not in {*MODEL_SPECS, "demo", "onnx"}:
         raise BackendError(
-            f"Unknown model {name!r}. Choose tiny, base, smart, multilingual, decoder, "
-            "saif, saif_torch, qwen35, lfm25, lightning, lightning_vision, demo, or onnx."
+            f"Unknown model {name!r}. Choose tiny, base, smart, largha, multilingual, decoder, "
+            "saif, saif_torch, qwen35, lfm25, lightning, lightning_torch, lightning_vision, "
+            "demo, or onnx."
         )
     return resolved
 
@@ -112,7 +181,7 @@ def list_models() -> list[dict[str, Any]]:
             "name": "onnx",
             "model_id": "local-export",
             "revision": "content-addressed at export",
-            "family": "nli",
+            "family": "encoder-onnx",
             "license": "inherits source checkpoint",
             "parameters": None,
             "weights_bytes": None,
@@ -131,7 +200,7 @@ DECODERS = frozenset(
 
 
 def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> DecisionBackend:
-    """Construct a lazy backend; auto prefers lightning (or saif) on Apple silicon."""
+    """Construct a lazy backend; auto selects by platform and free memory."""
     if name == "auto":
         resolved = default_model(device)
     else:
@@ -159,10 +228,14 @@ def create_backend(name: str = "base", device: str = "auto", **kwargs: Any) -> D
                 opts.pop(key, None)
         return opts
 
-    if resolved in {"decoder", "saif_torch"}:
+    if resolved == "largha":
+        from opendecision.backends.largha import LarghaBackend
+
+        return LarghaBackend(**_spec_options(resolved, kwargs), device=device, **kwargs)
+    if resolved in {"decoder", "saif_torch", "lightning_torch"}:
         from opendecision.backends.decoder import DecoderBackend
 
-        if resolved == "saif_torch" and kwargs.get("max_length") is None:
+        if resolved in {"saif_torch", "lightning_torch"} and kwargs.get("max_length") is None:
             kwargs = {**kwargs, "max_length": 8192}
         return DecoderBackend(**_spec_options(resolved, kwargs), device=device, **kwargs)
     if resolved == "lightning_vision":

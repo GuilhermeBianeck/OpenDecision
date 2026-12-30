@@ -6,6 +6,7 @@ Verified against the upstream Hugging Face model cards, configs, and Hub file me
 | --- | --- | --- | ---: | ---: |
 | `tiny` | [cross-encoder/nli-deberta-v3-xsmall](https://huggingface.co/cross-encoder/nli-deberta-v3-xsmall/blob/a150876415327c80daeff35ca6f68f5ed8cf5c24/README.md) | Apache-2.0 | 283,353,172 bytes | 70,831,107 |
 | `base` | [tasksource/ModernBERT-base-nli](https://huggingface.co/tasksource/ModernBERT-base-nli/blob/de4ab7e77845098b7fab7f6ab9d370ddff27b19c/README.md) | Apache-2.0 | 598,442,860 bytes | 149,607,171 |
+| `largha` | [Phocinae/Phocinae-Largha-150M-v1](https://huggingface.co/Phocinae/Phocinae-Largha-150M-v1/tree/a57030322df13c8c55ab7a99b8b7b176e2c5aa85) | Apache-2.0 | 288,603,268 bytes | 144,292,870 |
 | `smart` | [Skywork/Skywork-Reward-V2-Qwen3-0.6B](https://huggingface.co/Skywork/Skywork-Reward-V2-Qwen3-0.6B/blob/8c14a4e9e6321deaf572544339b16b8d6bbe8886/README.md) | Apache-2.0 | 1,192,137,232 bytes | 596,050,944 |
 | `multilingual` | [BAAI/bge-reranker-v2-m3](https://huggingface.co/BAAI/bge-reranker-v2-m3/blob/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e/README.md) | Apache-2.0 | 2,271,071,852 bytes | 567,755,777 |
 | `decoder` | [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B/blob/c1899de289a04d12100db370d81485cdf75e47ca/README.md) | Apache-2.0 | 1,503,300,328 bytes | 596,049,920 |
@@ -15,6 +16,7 @@ Verified against the upstream Hugging Face model cards, configs, and Hub file me
 | `lfm25` | [LiquidAI/LFM2.5-1.2B-Instruct-MLX-4bit](https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-MLX-4bit/tree/7ccafdb04c36936f4f1c4685198c6c9a40275932) | LFM-1.0 | 658,540,250 bytes | 1.2B |
 | `qwen35_4b` | [mlx-community/Qwen3.5-4B-4bit](https://huggingface.co/mlx-community/Qwen3.5-4B-4bit/tree/0e7ffd5c629ef7719d4cbc04069232580bfa9d9c) | Apache-2.0 | 3,034,300,695 bytes | 4B |
 | `lightning` | [Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit](https://huggingface.co/Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit/tree/bc1df1f5d81834489f2c6ff1dc6cd2c02412d702) | Apache-2.0 | 3,034,301,568 bytes | 4B |
+| `lightning_torch` | [h2oai/h2o-lightning-4b](https://huggingface.co/h2oai/h2o-lightning-4b/tree/16910602afefc1ac381cc2a2e6f4fd51856b8ac4) | Apache-2.0 | 9,319,828,160 bytes | 4B |
 | `lightning_vision` | [Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit](https://huggingface.co/Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit/tree/bc1df1f5d81834489f2c6ff1dc6cd2c02412d702) | Apache-2.0 | 3,034,301,568 bytes | 4B |
 | `lfm25_26b` | [LiquidAI/LFM2.5-2.6B-MLX-4bit](https://huggingface.co/LiquidAI/LFM2.5-2.6B-MLX-4bit/tree/04efa23776ce61ec34ec95ec34c859854c89542b) | LFM-1.0 | 1,583,152,892 bytes | 2.6B |
 
@@ -27,18 +29,20 @@ The pinned snapshots did not contain standalone LICENSE/NOTICE files when inspec
 ## Revision pins
 
 ```text
-tiny          a150876415327c80daeff35ca6f68f5ed8cf5c24
-base          de4ab7e77845098b7fab7f6ab9d370ddff27b19c
-smart         8c14a4e9e6321deaf572544339b16b8d6bbe8886
-multilingual  953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e
-decoder       c1899de289a04d12100db370d81485cdf75e47ca
-saif          3c0144179d34b8cdd4998fe6cb3b1daacc0013f1
-saif_torch    7ba150ddefb31046a7449d64793497e28cfede99
-qwen35        674aaa7240b91e8012fcad5d791b7dfe5ba90207
-lfm25         7ccafdb04c36936f4f1c4685198c6c9a40275932
-qwen35_4b     0e7ffd5c629ef7719d4cbc04069232580bfa9d9c
-lfm25_26b     04efa23776ce61ec34ec95ec34c859854c89542b
-lightning     bc1df1f5d81834489f2c6ff1dc6cd2c02412d702
+tiny             a150876415327c80daeff35ca6f68f5ed8cf5c24
+base             de4ab7e77845098b7fab7f6ab9d370ddff27b19c
+largha           a57030322df13c8c55ab7a99b8b7b176e2c5aa85
+smart            8c14a4e9e6321deaf572544339b16b8d6bbe8886
+multilingual     953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e
+decoder          c1899de289a04d12100db370d81485cdf75e47ca
+saif             3c0144179d34b8cdd4998fe6cb3b1daacc0013f1
+saif_torch       7ba150ddefb31046a7449d64793497e28cfede99
+qwen35           674aaa7240b91e8012fcad5d791b7dfe5ba90207
+lfm25            7ccafdb04c36936f4f1c4685198c6c9a40275932
+qwen35_4b        0e7ffd5c629ef7719d4cbc04069232580bfa9d9c
+lfm25_26b        04efa23776ce61ec34ec95ec34c859854c89542b
+lightning        bc1df1f5d81834489f2c6ff1dc6cd2c02412d702
+lightning_torch  16910602afefc1ac381cc2a2e6f4fd51856b8ac4
 ```
 
 `lightning` is a 4-bit MLX conversion (`affine`, `bits=4`, `group_size=64`,
@@ -75,10 +79,22 @@ and `NOTICE`, with zero Python code files. `saif_torch` pins the upstream
 
 `opendecision pull <alias>` explicitly downloads the pinned safetensors weights, tokenizer files, configuration, and available license/model-card files into the standard Hugging Face cache. It then loads the checkpoint and runs a public smoke input. The report includes the revision, declared license, unique snapshot file bytes, scores, device, and runtime precision. A successful smoke test verifies inference plumbing; it makes no decision-quality claim.
 
-Normal inference uses `local_files_only=True`, `trust_remote_code=False`, and `use_safetensors=True`. It never silently downloads a model or loads upstream Python modules or pickle weights. `auto` selects `lightning` on Apple silicon when the device is `auto` or `mps` and free memory holds it, `saif` there when free memory fits `2.42 GB` peak instead of `lightning`'s `4.21 GB`, `base` or `tiny` below that, and the portable base model elsewhere; it never downloads a fallback. Missing cached weights produce an explicit pull instruction.
+`largha` pins [Phocinae/Phocinae-Largha-150M-v1](https://huggingface.co/Phocinae/Phocinae-Largha-150M-v1/tree/a57030322df13c8c55ab7a99b8b7b176e2c5aa85)
+(`a57030322df13c8c55ab7a99b8b7b176e2c5aa85`, Apache-2.0), a 144,292,870-parameter
+typed decision encoder fine-tuned on `LocalLLaMA/typed-decisions` (Apache-2.0)
+from `jhu-clsp/mmBERT-small` (MIT, JHU CLSP; upstream `LICENSE` and `NOTICE`
+retained during `pull`). Its `288,603,268`-byte `float16` `model.safetensors`
+pairs a 22-layer `ModernBertModel` (`8,192`-position RoPE + sliding/full
+attention, `tokenizer/` subfolder) with a 3-way question-type embedding, a
+2-layer Transformer decision head, and a marker-gathered scorer. `lightning_torch`
+pins the upstream `bfloat16` `h2oai/h2o-lightning-4b` `v2.0.6` safetensors
+(`9,319,828,160` bytes across two shards, Apache-2.0) for `>= 10 GB` CUDA GPUs.
+
+Normal inference uses `local_files_only=True`, `trust_remote_code=False`, and `use_safetensors=True`. It never silently downloads a model or loads upstream Python modules or pickle weights. `auto` selects `lightning` on Apple silicon when the device is `auto` or `mps` and free memory holds it, `saif` there when free memory fits `2.42 GB` peak instead of `lightning`'s `4.21 GB`, `largha` or `tiny` below that; on CUDA GPUs, `auto` selects `lightning_torch` (`>= 10 GB` free VRAM), `saif_torch` (`5–10 GB` free VRAM), `largha` (`< 5 GB` free VRAM), or `tiny`; on CPU and other off-Mac hosts, `auto` selects `largha` (falling back to `tiny` when free RAM cannot hold `largha`, while retaining `base` and `tiny` as explicit aliases). It never downloads a fallback. Missing cached weights produce an explicit pull instruction.
 
 ## Scoring and serialization
 
+- **Largha:** build one single-pass sequence `<bos> {qtype} question: {instructions} <eos> <mask> {option_0} ... <mask> {option_{K-1}} <eos> {state} <eos>` (`qtype` in `choice`, `score`, `noul`; up to 255 options per pass), run `ModernBertModel` plus the 2-layer Transformer decision head, gather the hidden states at each option's `<mask>` position through the MLP scorer, and divide by the checkpoint's per-type temperature (`0.8660` / `0.8081` / `0.6625`). Unordered `choice` options are canonically sorted before sequence assembly and un-permuted after readout, guaranteeing `0.0%` option-order flip rate in a single forward pass; ordered `score` levels (`level 0..K-1`) and `[false, true]` `noul` statements keep their trained positions. Both `largha` and NLI/reranker encoders can be exported offline to SHA-256 content-addressed CPU ONNX artifacts via `scripts/export_onnx.py`.
 - **DeBERTa:** tokenize a premise/hypothesis pair. Read the configured entailment logit (index 1 in the pin). The configured limit is 512 tokens.
 - **ModernBERT:** tokenize the same pair. Read the configured entailment logit (index 0 in the pin). The checkpoint config limit is **2,048** tokens, irrespective of larger context claims for other ModernBERT checkpoints. Reference compilation is disabled for portability.
 - **Skywork:** use the pinned `chat_template.jinja` with one user message containing state and question and one assistant message containing the candidate. No system message is added. Score the scalar classification head; no text is generated. The upstream card recommends at most 16,384 tokens even though the architecture supports more.

@@ -1,4 +1,4 @@
-"""CPU ONNX inference for locally exported, content-addressed NLI artifacts."""
+"""CPU ONNX inference for locally exported, content-addressed encoder artifacts."""
 
 from __future__ import annotations
 
@@ -6,11 +6,24 @@ import hashlib
 import json
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from opendecision.backends.catalog import MODEL_SPECS, backend_options
+from opendecision.backends.largha import (
+    DEFAULT_TEMPERATURES,
+    MAX_OPTIONS,
+    LarghaProtocolMixin,
+    load_largha_tokenizer,
+    parse_largha_temperatures,
+)
 from opendecision.backends.transformers import TransformersBackend
 from opendecision.errors import BackendError
+
+if TYPE_CHECKING:
+    from opendecision.schemas import DecisionRequest, StatementRequest
+
+
+ENCODER_ONNX_FAMILIES = frozenset({"nli", "reranker", "largha"})
 
 
 def hash_file(path: Path) -> str:
@@ -22,8 +35,9 @@ def hash_file(path: Path) -> str:
 
 
 def manifest_identity(manifest: dict[str, Any]) -> str:
-    """Content identity binds the graph, tokenizer, source pin and quantization."""
-    content = {key: manifest[key] for key in ("format", "source", "precision", "files")}
+    """Content identity binds the graph, tokenizer, source pin, readout and quantization."""
+    keys = [k for k in ("format", "source", "readout", "precision", "files") if k in manifest]
+    content = {key: manifest[key] for key in keys}
     return hashlib.sha256(
         json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -35,11 +49,31 @@ def read_manifest(directory: Path) -> dict[str, Any]:
         if manifest["format"] != "opendecision-onnx-v1":
             raise ValueError("unsupported manifest format")
         source = manifest["source"]
-        spec = MODEL_SPECS[source["name"]]
-        if source["name"] != "tiny":
-            raise ValueError("alpha ONNX export supports only the verified tiny architecture")
+        source_name = source["name"]
+        if source_name not in MODEL_SPECS:
+            raise ValueError(f"unknown source model {source_name!r}")
+        spec = MODEL_SPECS[source_name]
+        if spec["family"] not in ENCODER_ONNX_FAMILIES:
+            raise ValueError(
+                f"ONNX export supports encoder families {sorted(ENCODER_ONNX_FAMILIES)}, "
+                f"not {spec['family']!r}"
+            )
         if any(source[key] != spec[key] for key in ("model_id", "revision")):
             raise ValueError("source identity does not match the audited checkpoint")
+        if "family" in source and source["family"] != spec["family"]:
+            raise ValueError("source family does not match the audited checkpoint")
+        if "readout" in manifest:
+            readout = manifest["readout"]
+            if not isinstance(readout, dict) or readout.get("family") != spec["family"]:
+                raise ValueError("manifest readout does not match the source family")
+            if spec["family"] == "largha":
+                if readout.get("mode") != "largha_marker_head":
+                    raise ValueError("largha ONNX manifest must declare largha_marker_head readout")
+                parse_largha_temperatures(readout.get("temperatures"))
+            elif readout.get("mode") != "sequence_classification":
+                raise ValueError(
+                    "encoder ONNX manifest must declare sequence_classification readout"
+                )
         if manifest["precision"] not in {"float32", "int8-dynamic"}:
             raise ValueError("unsupported precision")
         files = manifest["files"]
@@ -49,7 +83,12 @@ def read_manifest(directory: Path) -> dict[str, Any]:
         ):
             raise ValueError("manifest is missing required model or tokenizer files")
         for filename, digest in files.items():
-            if Path(filename).name != filename or filename in {".", ".."}:
+            if (
+                Path(filename).name != filename
+                or "/" in filename
+                or "\\" in filename
+                or filename in {".", ".."}
+            ):
                 raise ValueError("manifest paths must be plain filenames")
             if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
                 raise ValueError("invalid file digest")
@@ -63,12 +102,12 @@ def read_manifest(directory: Path) -> dict[str, Any]:
         ) from exc
 
 
-class OnnxBackend(TransformersBackend):
-    """Use ONNX Runtime CPU with the identical serialization as the source model."""
+class OnnxBackend(LarghaProtocolMixin, TransformersBackend):
+    """Use ONNX Runtime CPU with the identical serialization as the source encoder."""
 
     def __init__(self, *, model_path: str, device: str = "cpu", **kwargs: Any) -> None:
         if device not in {"auto", "cpu"}:
-            raise BackendError("The alpha ONNX backend supports device='cpu' only.")
+            raise BackendError("The ONNX backend supports device='cpu' only.")
         self._directory = Path(model_path).expanduser().resolve()
         self._manifest = read_manifest(self._directory)
         source = self._manifest["source"]
@@ -80,18 +119,34 @@ class OnnxBackend(TransformersBackend):
         self.model_id = source["model_id"] + "/onnx"
         self.revision = "sha256:" + self._manifest["artifact_sha256"]
         self.precision = self._manifest["precision"]
+        self.max_options = MAX_OPTIONS if self.family == "largha" else 256
+        readout = self._manifest.get("readout") or {}
+        self._temperatures = parse_largha_temperatures(
+            readout.get("temperatures", DEFAULT_TEMPERATURES)
+        )
         self._model_file_size_bytes = None
         self._input_names: set[str] = set()
 
     @property
+    def supports_statements(self) -> bool:
+        return self.family in {"nli", "largha"}
+
+    @property
     def metadata(self) -> dict[str, Any]:
-        return {
+        meta = {
             **super().metadata,
             "runtime": "onnxruntime",
             "provider": "CPUExecutionProvider",
             "source_model": self._manifest["source"],
             "artifact_sha256": self._manifest["artifact_sha256"],
         }
+        if "readout" in self._manifest:
+            meta["readout"] = self._manifest["readout"]
+        if self.family == "largha":
+            meta["max_options"] = self.max_options
+            meta["scoring"] = "single-pass marker-gathered head with canonical choice ordering"
+            meta["temperatures"] = list(self._temperatures)
+        return meta
 
     def load(self) -> None:
         with self._lock:
@@ -113,12 +168,31 @@ class OnnxBackend(TransformersBackend):
                 ) from exc
             try:
                 config = json.loads((self._directory / "config.json").read_text())
-                labels = {value.lower(): int(key) for key, value in config["id2label"].items()}
-                self._entailment_index = labels["entailment"]
-                self._neutral_index = labels.get("neutral")
-                self._contradiction_index = labels.get("contradiction")
-                tokenizer = AutoTokenizer.from_pretrained(
-                    str(self._directory), local_files_only=True, trust_remote_code=False
+                if self.family == "nli":
+                    labels = {
+                        str(value).lower(): int(key) for key, value in config["id2label"].items()
+                    }
+                    self._entailment_index = labels["entailment"]
+                    self._neutral_index = labels.get("neutral")
+                    self._contradiction_index = labels.get("contradiction")
+                elif self.family == "reranker":
+                    if int(config.get("num_labels", 1)) != 1:
+                        raise ValueError("reranker ONNX config must have num_labels == 1")
+                elif self.family == "largha":
+                    rcfg_path = self._directory / "rl_agent_config.json"
+                    if "readout" in self._manifest and "temperatures" in self._manifest["readout"]:
+                        self._temperatures = parse_largha_temperatures(
+                            self._manifest["readout"]["temperatures"]
+                        )
+                    elif rcfg_path.is_file():
+                        rcfg = json.loads(rcfg_path.read_text())
+                        self._temperatures = parse_largha_temperatures(rcfg.get("temperature"))
+                tokenizer = (
+                    load_largha_tokenizer(self._directory)
+                    if self.family == "largha"
+                    else AutoTokenizer.from_pretrained(
+                        str(self._directory), local_files_only=True, trust_remote_code=False
+                    )
                 )
                 session = ort.InferenceSession(
                     str(self._directory / "model.onnx"), providers=["CPUExecutionProvider"]
@@ -127,22 +201,33 @@ class OnnxBackend(TransformersBackend):
                 if "logits" not in output_names:
                     raise ValueError("ONNX graph must expose logits output")
                 self._input_names = {field.name for field in session.get_inputs()}
+                if self.family == "largha":
+                    required_inputs = {"input_ids", "attention_mask", "marker_pos", "qtype"}
+                    if not required_inputs <= self._input_names:
+                        raise ValueError(
+                            "largha ONNX graph must expose input_ids, attention_mask, "
+                            "marker_pos, and qtype inputs"
+                        )
                 self._model_file_size_bytes = sum(
                     (self._directory / filename).stat().st_size
                     for filename in self._manifest["files"]
                     if filename.endswith((".onnx", ".onnx_data", ".data"))
                 )
+                self._tokenizer = tokenizer
+                if self.family == "largha":
+                    self._largha_special_ids()
             except Exception as exc:
+                self._tokenizer = None
                 raise BackendError(
                     f"Cannot load ONNX artifact: {type(exc).__name__}: {exc}"
                 ) from exc
-            self._tokenizer, self._model = tokenizer, session
+            self._model = session
             self.load_time_ms = (time.perf_counter() - started) * 1000
 
     def _infer_chunk(
         self, chunk: list[tuple[str, str | None]], columns: list[int]
     ) -> list[list[float]]:
-        """Run one microbatch through ONNX Runtime; the base class owns batching."""
+        """Run one sequence-classification microbatch through ONNX Runtime."""
         encoded = self._tokenizer(
             [pair[0] for pair in chunk],
             text_pair=[pair[1] for pair in chunk],
@@ -154,3 +239,39 @@ class OnnxBackend(TransformersBackend):
         logits = self._model.run(["logits"], inputs)[0]
         series = [logits[:, column].astype(float).tolist() for column in columns]
         return [list(row) for row in zip(*series)]
+
+    def _infer_largha_chunk(
+        self, chunk: list[tuple[list[int], list[int], int, list[int]]]
+    ) -> list[list[float]]:
+        """Run one single-pass Largha marker-head microbatch through ONNX Runtime."""
+        import numpy as np
+
+        ids, att, mpos, qtypes = self._collate_largha_lists(chunk)
+        inputs = {
+            "input_ids": np.asarray(ids, dtype=np.int64),
+            "attention_mask": np.asarray(att, dtype=np.int64),
+            "marker_pos": np.asarray(mpos, dtype=np.int64),
+            "qtype": np.asarray(qtypes, dtype=np.int64),
+        }
+        logits = self._model.run(["logits"], inputs)[0]
+        return logits.astype(float).tolist()
+
+    def score_batch(self, requests: list[DecisionRequest]) -> list[list[float]]:
+        if self.family != "largha":
+            return super().score_batch(requests)
+        if not requests:
+            return []
+        with self._lock:
+            self.load()
+            self._truncated_candidates = 0
+            return self._score_largha_decisions(requests)
+
+    def score_statements(self, requests: list[StatementRequest]) -> list[list[float]]:
+        if self.family != "largha":
+            return super().score_statements(requests)
+        if not requests:
+            return []
+        with self._lock:
+            self.load()
+            self._truncated_candidates = 0
+            return self._score_largha_statements(requests)

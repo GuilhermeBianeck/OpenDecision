@@ -534,19 +534,19 @@ class DecisionModel:
     def score_batch(self, requests: list[ScoreRequest]) -> list[ScoreResult]:
         """Score rubric requests as candidate decisions over their level descriptions."""
         validated = [ScoreRequest.model_validate(request) for request in requests]
-        decisions = self.choose_batch(
-            [
-                DecisionRequest(
-                    state=request.state,
-                    question=request.question,
-                    choices=request.levels,
-                    abstain_threshold=request.abstain_threshold,
-                    margin_threshold=request.margin_threshold,
-                    include_raw_scores=request.include_raw_scores,
-                )
-                for request in validated
-            ]
-        )
+        decision_requests: list[DecisionRequest] = []
+        for request in validated:
+            item = DecisionRequest(
+                state=request.state,
+                question=request.question,
+                choices=request.levels,
+                abstain_threshold=request.abstain_threshold,
+                margin_threshold=request.margin_threshold,
+                include_raw_scores=request.include_raw_scores,
+            )
+            item._is_score = True
+            decision_requests.append(item)
+        decisions = self.choose_batch(decision_requests)
         return [
             self._score_result(request, decision) for request, decision in zip(validated, decisions)
         ]
@@ -662,20 +662,18 @@ class DecisionModel:
                 statements.append((key, statement_request))
                 continue
             candidates = spec.levels if isinstance(spec, ScoreQuestion) else spec.choices
-            decisions.append(
-                (
-                    key,
-                    DecisionRequest(
-                        state=request.state,
-                        question=spec.question,
-                        choices=candidates,
-                        abstain_threshold=spec.abstain_threshold,
-                        margin_threshold=spec.margin_threshold,
-                        include_raw_scores=spec.include_raw_scores,
-                        images=request.images,
-                    ),
-                )
+            decision_request = DecisionRequest(
+                state=request.state,
+                question=spec.question,
+                choices=candidates,
+                abstain_threshold=spec.abstain_threshold,
+                margin_threshold=spec.margin_threshold,
+                include_raw_scores=spec.include_raw_scores,
+                images=request.images,
             )
+            if isinstance(spec, ScoreQuestion):
+                decision_request._is_score = True
+            decisions.append((key, decision_request))
             if isinstance(spec, ScoreQuestion):
                 scores[key] = ScoreRequest(
                     state=request.state,

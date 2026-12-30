@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "method": "temperature_scaling",
+  "temperature": 2.1199159395754794,
+  "temperatures": {
+    "2": 11.596766774870897,
+    "4": 1.6756901868573606,
+    "12": 1.2552681593874053
+  },
+  "backend": "largha",
+  "model": "Phocinae/Phocinae-Largha-150M-v1",
+  "revision": "a57030322df13c8c55ab7a99b8b7b176e2c5aa85",
+  "template": "default",
+  "task_family": "objective_agent_control",
+  "max_length": 2048,
+  "precision": "float32",
+  "dataset_sha256": "914ad6aaac290b4ba10ef5d40abd5a41b30e0cfe5cd0e3942c0ecdc46c28bfd3",
+  "split": "calibration",
+  "sample_count": 3372,
+  "choice_count_min": 2,
+  "choice_count_max": 12,
+  "nll_before": 1.0248657260603469,
+  "nll_after": 0.9389683115900385,
+  "created_at": "2026-12-30T07:05:04.969520+00:00"
+}

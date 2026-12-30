@@ -23,6 +23,19 @@ results on those 231 items. Reports with every prediction are in
 
 ## Results
 
+`largha` (`Phocinae/Phocinae-Largha-150M-v1`), the 144.3M single-pass encoder
+and the portable CPU / low-VRAM `auto` default, running on CPU (`float32`,
+canonical single-pass choice ordering, default 2,048-token context, without a
+calibration profile,
+[`benchmarks/reports/public/largha.json`](../benchmarks/reports/public/largha.json)):
+
+| Tier | Correct | Accuracy | Chance | Chance-corrected | ECE | p50 | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| original | 36 / 72 | 50.0 % | 31.1 % | 27.4 % | 0.138 | 16 ms | 22 ms |
+| easy | 44 / 48 | 91.7 % | 28.4 % | 88.4 % | 0.154 | 16 ms | 21 ms |
+| hard | 46 / 111 | 41.4 % | 33.6 % | 11.8 % | 0.074 | 87 ms | 420 ms |
+| **all** | **126 / 231** | **54.5 %** | 31.8 % | 33.4 % | **0.058** | **22 ms** | 419 ms |
+
 `qwen35`, the general 2B backend (retained as an explicit alias), with its
 default 2,048-token context:
 
@@ -76,6 +89,11 @@ Peak Metal memory at `4,096` tokens (two-way) was `4.21 GB` (`4.12 GB` at
 
 ## Reading the result
 
+- On CPU-only hosts `largha` answers in one encoder pass at a **`22 ms`**
+  end-to-end HTTP median (`16 ms` on `original` and `easy`), reproducing its
+  upstream disclosed `126 / 231` (`54.5 %`) score with `0.058` pooled ECE and
+  `91.7 %` on `easy`, while multi-step arithmetic and rule-chaining on
+  `original` and `hard` remain out of reach for a 144M encoder.
 - On short decisions `qwen35` is fast and well calibrated: the easy
   tier is near ceiling with ECE 0.043.
 - On the hard tier it is barely above chance (5 % chance-corrected) and

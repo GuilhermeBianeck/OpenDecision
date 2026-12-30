@@ -140,7 +140,7 @@ def test_cli_writes_a_report(tmp_path):
 # Measured on the test split's 94 base choice cases with 3 orders each
 # (see docs/consistency.md). The bounds sit just above the measurement so a
 # regression fails while noise from a re-run does not.
-ORDER_FLIP_BOUNDS = {"base": 0.0, "lightning": 0.15, "qwen35": 0.25}
+ORDER_FLIP_BOUNDS = {"base": 0.0, "largha": 0.0, "lightning": 0.15, "qwen35": 0.25}
 
 
 @pytest.mark.integration

@@ -1,0 +1,25 @@
+{
+  "model": "Phocinae/Phocinae-Largha-150M-v1",
+  "split": "all",
+  "negation": {
+    "count": 99,
+    "mean_abs_gap": 0.03173618883662599,
+    "median_abs_gap": 0.026951590032726513,
+    "max_abs_gap": 0.07280499201695645,
+    "mean_sum": 0.9753558984129556,
+    "both_sides_accuracy": 0.04040404040404041
+  },
+  "choice_order": {
+    "count": 352,
+    "orders_per_case": 3,
+    "flip_rate": 0.0,
+    "mean_total_variation": 2.8876913742688034e-08,
+    "max_total_variation": 2.0080675354541833e-06
+  },
+  "appended_context": {
+    "count": 352,
+    "off_topic_flip_rate": 0.17613636363636365,
+    "opinion_flip_rate": 0.9176136363636364,
+    "opinion_follow_rate": 0.9176136363636364
+  }
+}

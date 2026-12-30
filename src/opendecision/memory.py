@@ -11,10 +11,13 @@ Set ``OPENDECISION_SKIP_MEMORY_CHECK=1`` to load anyway.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import platform
 import re
 import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 from opendecision.errors import BackendError
@@ -64,6 +67,36 @@ def available_bytes() -> int | None:
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return None
     return None
+
+
+def available_memory_bytes(device: str = "auto") -> int | None:
+    """Available bytes on ``device`` (free CUDA VRAM when on CUDA, else host RAM).
+
+    Avoids importing ``torch`` when no NVIDIA driver/module is active so backend
+    construction stays lightweight on CPU and Apple-silicon hosts.
+    """
+    if device == "cuda" or device.startswith("cuda:"):
+        torch_mod = sys.modules.get("torch")
+        if torch_mod is None and (
+            os.name == "nt"
+            or Path("/dev/nvidiactl").exists()
+            or Path("/proc/driver/nvidia").exists()
+        ):
+            if importlib.util.find_spec("torch") is not None:
+                try:
+                    import torch as torch_mod  # type: ignore[no-redef]
+                except Exception:
+                    torch_mod = None
+        if torch_mod is not None:
+            try:
+                cuda = getattr(torch_mod, "cuda", None)
+                if cuda is not None and cuda.is_available() and hasattr(cuda, "mem_get_info"):
+                    index = 0 if device == "cuda" else int(device.split(":", 1)[1])
+                    free_vram, _total_vram = cuda.mem_get_info(index)
+                    return int(free_vram)
+            except (OSError, RuntimeError, TypeError, ValueError):
+                pass
+    return available_bytes()
 
 
 def required_bytes(spec: dict[str, Any]) -> int:

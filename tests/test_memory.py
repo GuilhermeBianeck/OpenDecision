@@ -20,8 +20,31 @@ def test_measured_peaks_take_precedence_over_the_weight_estimate():
 
 def test_every_mlx_backend_that_was_measured_fits_a_16_gb_machine():
     for spec in MODEL_SPECS.values():
-        if spec.get("memory_bytes") is not None:
+        if spec["family"] in {"decoder-mlx", "decision-mlx", "decision-vlm"} and (
+            spec.get("memory_bytes") is not None
+        ):
             assert required_bytes(spec) + RESERVE_BYTES < 8e9
+
+
+def test_available_memory_bytes_queries_cuda_vram_when_present(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    fake_torch = SimpleNamespace(
+        cuda=SimpleNamespace(
+            is_available=lambda: True,
+            mem_get_info=lambda idx=0: (
+                7_500_000_000 if idx == 0 else 11_000_000_000,
+                12_000_000_000,
+            ),
+        )
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(memory, "available_bytes", lambda: 32_000_000_000)
+    assert memory.available_memory_bytes("cuda") == 7_500_000_000
+    assert memory.available_memory_bytes("cuda:1") == 11_000_000_000
+    assert memory.available_memory_bytes("cpu") == 32_000_000_000
+    assert memory.available_memory_bytes("mps") == 32_000_000_000
 
 
 def test_enough_memory_loads_and_too_little_refuses_with_alternatives():
