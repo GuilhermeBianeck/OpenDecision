@@ -93,15 +93,92 @@ def summarize(items: list[dict[str, Any]], results: list[dict[str, Any]]) -> dic
     }
 
 
+def render_markdown(report: dict[str, Any]) -> str:
+    """Render a concise Markdown summary companion for a JevBench 231 JSON report."""
+    overall = report["overall"]
+    lines = [
+        f"# Public 231-item decision benchmark report — `{report['label']}`",
+        "",
+        f"- **Model:** `{report.get('model')}`",
+        f"- **Harness commit:** `{report.get('harness_commit')}`",
+    ]
+    if report.get("notes"):
+        lines.append(f"- **Notes:** {report['notes']}")
+    item_hashes = report.get("item_sha256") or {}
+    if item_hashes:
+        lines.append(
+            "- **Item SHA-256:** "
+            + ", ".join(f"`{tier}={sha[:12]}…`" for tier, sha in item_hashes.items())
+        )
+    lines.extend(
+        [
+            "",
+            "## Summary by tier (`POST /v1/systemone`)",
+            "",
+            "| Tier | Items | Correct | Accuracy ↑ | Chance | Chance-corrected ↑ | ECE (10-bin) ↓ | Brier ↓ | p50 | p95 |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for tier in TIERS:
+        if tier not in report.get("tiers", {}):
+            continue
+        t = report["tiers"][tier]
+        lat = t.get("latency_ms") or {}
+        p50 = f"{lat['p50']:.1f} ms" if lat.get("p50") is not None else "—"
+        p95 = f"{lat['p95']:.1f} ms" if lat.get("p95") is not None else "—"
+        brier = f"{t['brier']:.3f}" if t.get("brier") is not None else "—"
+        ece = f"{t['ece']:.3f}" if t.get("ece") is not None else "—"
+        lines.append(
+            f"| `{tier}` | {t['items']} | {t['correct']} / {t['items']} | "
+            f"{t['accuracy'] * 100:.1f} % | {t['chance'] * 100:.1f} % | "
+            f"{t['chance_corrected_accuracy'] * 100:.1f} % | {ece} | {brier} | {p50} | {p95} |"
+        )
+    olat = overall.get("latency_ms") or {}
+    op50 = f"{olat['p50']:.1f} ms" if olat.get("p50") is not None else "—"
+    op95 = f"{olat['p95']:.1f} ms" if olat.get("p95") is not None else "—"
+    obrier = f"{overall['brier']:.3f}" if overall.get("brier") is not None else "—"
+    oece = f"{overall['ece']:.3f}" if overall.get("ece") is not None else "—"
+    lines.append(
+        f"| **all** | **{overall['items']}** | **{overall['correct']} / {overall['items']}** | "
+        f"**{overall['accuracy'] * 100:.1f} %** | {overall['chance'] * 100:.1f} % | "
+        f"**{overall['chance_corrected_accuracy'] * 100:.1f} %** | **{oece}** | "
+        f"**{obrier}** | **{op50}** | **{op95}** |"
+    )
+    lines.extend(
+        [
+            "",
+            f"Full per-item predictions and probabilities are stored in `{report['label']}.json`.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--items", required=True, type=Path, help="harness datasets/public")
-    parser.add_argument("--run", required=True, type=Path)
-    parser.add_argument("--label", required=True)
+    parser.add_argument(
+        "--from-json",
+        nargs="+",
+        type=Path,
+        help="Render .md companion summaries from existing public benchmark JSON report(s)",
+    )
+    parser.add_argument("--items", type=Path, help="harness datasets/public")
+    parser.add_argument("--run", type=Path)
+    parser.add_argument("--label")
     parser.add_argument("--notes", default="")
     parser.add_argument("--harness-commit", default=None)
-    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+
+    if args.from_json:
+        for json_path in args.from_json:
+            loaded = json.loads(json_path.read_text(encoding="utf-8"))
+            md_path = json_path.with_suffix(".md")
+            md_path.write_text(render_markdown(loaded), encoding="utf-8")
+            print(f"Wrote {md_path}")
+        return
+    if not (args.items and args.run and args.label and args.output):
+        parser.error("--items, --run, --label and --output are required unless --from-json is set")
 
     report: dict[str, Any] = {
         "label": args.label,
@@ -139,7 +216,8 @@ def main() -> None:
     report["overall"] = summarize(pooled_items, pooled_results)
     report["predictions"] = report.pop("predictions")
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, indent=2) + "\n")
+    args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    args.output.with_suffix(".md").write_text(render_markdown(report), encoding="utf-8")
     overall = report["overall"]
     print(
         f"{args.label}: {overall['correct']}/{overall['items']} "

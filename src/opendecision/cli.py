@@ -196,7 +196,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     consistency = commands.add_parser(
         "consistency",
-        help="Measure negation consistency, option-order invariance and appended-context robustness",
+        help=(
+            "Measure negation consistency, option-order invariance, appended-context "
+            "robustness, clone stability and partition additivity"
+        ),
     )
     _model_options(consistency)
     consistency.add_argument(
@@ -433,9 +436,11 @@ def _consistency(args: argparse.Namespace) -> dict[str, Any]:
     from opendecision.benchmark import load_dataset
     from opendecision.consistency import (
         appended_context_robustness,
+        clone_stability,
         load_negation_pairs,
         negation_consistency,
         order_invariance,
+        partition_additivity,
     )
 
     engine = _load_model(args)
@@ -454,6 +459,8 @@ def _consistency(args: argparse.Namespace) -> dict[str, Any]:
             engine, choices, permutations=args.permutations, seed=args.seed
         ),
         "appended_context": appended_context_robustness(engine, choices, seed=args.seed),
+        "clone_stability": clone_stability(engine, choices, seed=args.seed),
+        "partition_additivity": partition_additivity(engine, choices, seed=args.seed),
     }
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

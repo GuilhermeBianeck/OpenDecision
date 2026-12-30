@@ -1,81 +1,99 @@
-# Public decision benchmark
+# Public decision benchmarks
 
-A public, MIT-licensed decision benchmark publishes 231 of its items in three
-tiers: `original` (72 short hand-written decisions), `easy` (48) and `hard`
-(111 multi-step policy, numeric, temporal and probability decisions, some with
-states near 4,000 tokens). Its harness speaks `POST /v1/systemone`, so it runs
-against `opendecision serve` unchanged. This page records OpenDecision's
-results on those 231 items. Reports with every prediction are in
-[`benchmarks/reports/public/`](../benchmarks/reports/public/).
+OpenDecision evaluates models unmodified through `POST /v1/systemone` on two
+independent public suites, without fitting `core.jsonl` temperature profiles
+(`--calibration none`):
 
-## Method
+1. **JevBench public (`231` items)** across `original` (`72`), `easy` (`48`),
+   and `hard` (`111` multi-step policy, numeric, temporal, and probability
+   decisions up to ~4,000 tokens).
+2. **`LocalLLaMA/typed-decisions` (`test`: `400` cases, `2,000` decisions)**
+   across four enterprise workflows (`agent_trace_observability`,
+   `customer_service`, `invoice_processing`, `security_incidents`), five typed
+   questions (`choice`, `noul`, `score`) per shared state.
 
-- The harness's own `/v1/systemone` adapter, unmodified, at harness commit
-  `609a664`; each report records the SHA-256 of every item file.
-- A local server, one request at a time, on a 16 GB Apple-silicon Mac.
-  Latency is the harness's caller-side wall time.
-- An invalid or failed answer counts as wrong. None occurred.
-- *Chance-corrected* accuracy is `(accuracy − chance) / (1 − chance)`, with
-  chance the mean of `1 / options` over a tier's items, so tiers with
-  different option counts compare fairly. ECE is top-label, 10 equal bins.
-- `scripts/public_benchmark.py` turns the harness's per-tier results into the
-  committed reports.
+Every JSON report and its Markdown companion summary live in
+[`benchmarks/reports/public/`](../benchmarks/reports/public/). Exact commands,
+commit SHAs, and dataset SHA-256 checksums are documented in
+[reproducible benchmark submissions](submissions.md).
 
-## Results
+---
+
+## 1. JevBench public (`231` items)
+
+### Method
+
+- The MIT harness's own `/v1/systemone` adapter, unmodified, at commit
+  `609a664e81f46e03731600bd7bd9f1b7a61257c5`; each report records the SHA-256
+  of every tier file.
+- A local server (`opendecision serve`), one request at a time, on a 16 GB
+  Apple M5 Mac. Latency is caller-side HTTP wall time.
+- An invalid or failed answer counts as wrong (`0` occurred).
+- *Chance-corrected* accuracy is `(accuracy − chance) / (1 − chance)`, where
+  `chance` is the mean of `1 / options` over a tier's items. ECE is top-label
+  over 10 equal-width bins.
+- [`scripts/public_benchmark.py`](../scripts/public_benchmark.py) writes each
+  committed `.json` and `.md` report pair.
+
+### Results
 
 `largha` (`Phocinae/Phocinae-Largha-150M-v1`), the 144.3M single-pass encoder
-and the portable CPU / low-VRAM `auto` default, running on CPU (`float32`,
-canonical single-pass choice ordering, default 2,048-token context, without a
-calibration profile,
-[`benchmarks/reports/public/largha.json`](../benchmarks/reports/public/largha.json)):
+and portable CPU / low-VRAM `auto` default, on CPU (`float32`, canonical
+choice ordering, 2,048-token default context;
+[`largha.md`](../benchmarks/reports/public/largha.md),
+[`largha.json`](../benchmarks/reports/public/largha.json)):
 
 | Tier | Correct | Accuracy | Chance | Chance-corrected | ECE | p50 | p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| original | 36 / 72 | 50.0 % | 31.1 % | 27.4 % | 0.138 | 16 ms | 22 ms |
-| easy | 44 / 48 | 91.7 % | 28.4 % | 88.4 % | 0.154 | 16 ms | 21 ms |
-| hard | 46 / 111 | 41.4 % | 33.6 % | 11.8 % | 0.074 | 87 ms | 420 ms |
-| **all** | **126 / 231** | **54.5 %** | 31.8 % | 33.4 % | **0.058** | **22 ms** | 419 ms |
+| original | 36 / 72 | 50.0 % | 31.1 % | 27.4 % | 0.138 | 16.2 ms | 21.9 ms |
+| easy | 44 / 48 | 91.7 % | 28.4 % | 88.4 % | 0.154 | 15.9 ms | 20.9 ms |
+| hard | 46 / 111 | 41.4 % | 33.6 % | 11.8 % | 0.074 | 86.6 ms | 419.5 ms |
+| **all** | **126 / 231** | **54.5 %** | 31.8 % | 33.4 % | **0.058** | **21.9 ms** | 419.3 ms |
 
-`qwen35`, the general 2B backend (retained as an explicit alias), with its
-default 2,048-token context:
+`qwen35`, the general 2B instruction baseline (retained as an explicit alias),
+at its default 2,048-token context
+([`qwen35.md`](../benchmarks/reports/public/qwen35.md)):
 
 | Tier | Correct | Accuracy | Chance | Chance-corrected | ECE | p50 | p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| original | 51 / 72 | 70.8 % | 31.1 % | 57.7 % | 0.125 | 62 ms | 64 ms |
-| easy | 47 / 48 | 97.9 % | 28.4 % | 97.1 % | 0.043 | 63 ms | 75 ms |
-| hard | 41 / 111 | 36.9 % | 33.6 % | 5.0 % | 0.311 | 355 ms | 740 ms |
-| **all** | **139 / 231** | **60.2 %** | 31.8 % | 41.6 % | 0.177 | 75 ms | 636 ms |
+| original | 51 / 72 | 70.8 % | 31.1 % | 57.7 % | 0.125 | 61.9 ms | 64.3 ms |
+| easy | 47 / 48 | 97.9 % | 28.4 % | 97.1 % | 0.043 | 63.5 ms | 75.1 ms |
+| hard | 41 / 111 | 36.9 % | 33.6 % | 5.0 % | 0.311 | 354.7 ms | 740.5 ms |
+| **all** | **139 / 231** | **60.2 %** | 31.8 % | 41.6 % | 0.177 | 74.7 ms | 635.9 ms |
 
-The same backend with `--max-length 8192`, so that no hard-tier state is
-truncated, scores 137 / 231 (59.3 %): hard drops to 39 / 111 and its p50 rises
-to 799 ms. Truncation is not what limits the hard tier.
+Raising `qwen35` to `--max-length 8192`
+([`qwen35-8k.md`](../benchmarks/reports/public/qwen35-8k.md)) scores `137 / 231`
+(`59.3 %`, `799 ms` hard p50): truncation is not what limits the hard tier.
 
 `saif` (`Ggabc/saif-2b-r3-mlx-4bit`), the pure-text Apache-2.0 decision-merged
-2B backend and the low-memory Apple-silicon `auto` fallback (`two_way=True`,
-`saif-di-v1`), at its default 8,192-token context and without a calibration
-profile ([`benchmarks/reports/public/saif.json`](../benchmarks/reports/public/saif.json)):
+2B backend and low-memory Apple-silicon `auto` fallback (`two_way=True`,
+`saif-di-v1`, 8,192-token context;
+[`saif.md`](../benchmarks/reports/public/saif.md),
+[`saif.json`](../benchmarks/reports/public/saif.json)):
 
 | Tier | Correct | Accuracy | Chance-corrected | ECE | p50 | p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| original | 71 / 72 | 98.6 % | 98.0 % | 0.031 | 44 ms | 47 ms |
-| easy | 48 / 48 | 100 % | 100 % | 0.005 | 37 ms | 45 ms |
-| hard | 70 / 111 | 63.1 % | 44.4 % | 0.131 | 163 ms | 1,038 ms |
-| **all** | **189 / 231** | **81.8 %** | **73.4 %** | **0.055** | **47 ms** | **789 ms** |
+| original | 71 / 72 | 98.6 % | 98.0 % | 0.031 | 44.3 ms | 46.8 ms |
+| easy | 48 / 48 | 100.0 % | 100.0 % | 0.005 | 37.3 ms | 44.7 ms |
+| hard | 70 / 111 | 63.1 % | 44.4 % | 0.131 | 162.8 ms | 1,038.3 ms |
+| **all** | **189 / 231** | **81.8 %** | **73.4 %** | **0.055** | **46.9 ms** | **788.5 ms** |
 
 `lightning` (`Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit`, `v2.0.6`), the
-decision-trained 4B backend and the Apple-silicon default (`two_way=True`,
-`cygnet-trimmed-v2`), at its default 8,192-token context and without a
-calibration profile:
+decision-trained 4B Apple-silicon default (`two_way=True`, `cygnet-trimmed-v2`,
+8,192-token context;
+[`lightning.md`](../benchmarks/reports/public/lightning.md),
+[`lightning.json`](../benchmarks/reports/public/lightning.json)):
 
 | Tier | Correct | Accuracy | Chance-corrected | ECE | p50 | p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| original | 71 / 72 | 98.6 % | 98.0 % | 0.098 | 83 ms | 109 ms |
-| easy | 48 / 48 | 100 % | 100 % | 0.086 | 82 ms | 104 ms |
-| hard | 89 / 111 | 80.2 % | 70.1 % | 0.093 | 414 ms | 2,761 ms |
-| **all** | **208 / 231** | **90.0 %** | **85.4 %** | 0.093 | 109 ms | 2,089 ms |
+| original | 71 / 72 | 98.6 % | 98.0 % | 0.098 | 83.0 ms | 109.4 ms |
+| easy | 48 / 48 | 100.0 % | 100.0 % | 0.086 | 81.8 ms | 104.0 ms |
+| hard | 89 / 111 | 80.2 % | 70.1 % | 0.093 | 414.0 ms | 2,761.4 ms |
+| **all** | **208 / 231** | **90.0 %** | **85.4 %** | 0.093 | 109.4 ms | 2,088.9 ms |
 
 One-way causal ablation on the same `v2.0.6` checkpoint (`two_way=False`,
-`cygnet-trimmed-v2`, [`benchmarks/reports/public/lightning-one-way.json`](../benchmarks/reports/public/lightning-one-way.json)):
+`cygnet-trimmed-v2`,
+[`lightning-one-way.md`](../benchmarks/reports/public/lightning-one-way.md)):
 
 | Tier | Two-way (`default`) | One-way (`two_way=False`) | Two-way Δ |
 | --- | ---: | ---: | ---: |
@@ -85,74 +103,109 @@ One-way causal ablation on the same `v2.0.6` checkpoint (`two_way=False`,
 | **all** | **208 / 231 (90.0 %)** | **201 / 231 (87.0 %)** | **+7 (+3.0 pp)** |
 
 Peak Metal memory at `4,096` tokens (two-way) was `4.21 GB` (`4.12 GB` at
-`8,192` tokens), well within the `4.50 GB` budget on a 16 GB Apple-silicon Mac.
+`8,192` tokens), well within the `4.50 GB` budget on a 16 GB Apple M5.
 
-## Reading the result
+---
 
-- On CPU-only hosts `largha` answers in one encoder pass at a **`22 ms`**
-  end-to-end HTTP median (`16 ms` on `original` and `easy`), reproducing its
-  upstream disclosed `126 / 231` (`54.5 %`) score with `0.058` pooled ECE and
-  `91.7 %` on `easy`, while multi-step arithmetic and rule-chaining on
-  `original` and `hard` remain out of reach for a 144M encoder.
-- On short decisions `qwen35` is fast and well calibrated: the easy
-  tier is near ceiling with ECE 0.043.
-- On the hard tier it is barely above chance (5 % chance-corrected) and
-  confidently wrong (ECE 0.311). Multi-hop, temporal-numeric and probability
-  items score 22 %, 20 % and 10 %. A 2B general model read off one forward
-  pass does not do this arithmetic and rule-chaining.
-- Giving it the whole state does not help, so the remedy is a stronger
-  decision-trained checkpoint, not a longer context.
-- `saif` replaces `qwen35` as the low-memory Apple-silicon `auto` fallback: in
-  a `1.06 GB` pure-text 4-bit checkpoint (`2.17 GB` peak Metal memory at
-  `4,096` tokens, `2.31 GB` at `8,192`, `2.41 GB` at `16,384`), it lifts
-  accuracy from `139 / 231` (`60.2 %`) to **`189 / 231` (`81.8 %`)**, cuts ECE
-  from `0.177` to **`0.055`**, and lowers median server latency to **`47 ms`**.
-- `lightning` (`v2.0.6`) is the full 4B Apple-silicon default. It clears the
-  89.2 % (`206 / 231`) upgrade bar with **90.0 % (`208 / 231`)**, answers
-  **70.1 %** of the hard tier above chance where `qwen35` answers 5 %, gains
-  **+7 items** (`208` vs `201`) from two-way full attention over causal reading,
-  and keeps a warm median of `109 ms`.
+## 2. `LocalLLaMA/typed-decisions` (`400` cases, `2,000` decisions)
 
-A partial run of `qwen35_4b` (56 / 72, 48 / 48 and 38 of the first 87 hard
-items) was stopped when the MLX buffer cache grew past what a 16 GB machine
-can spare alongside a desktop session; it is not reported as a result. The MLX
-backend now bounds that cache, and backends refuse to load when free memory is
-below their measured peak.
+### Method
 
-## Two-way reading architecture
+- Dataset `LocalLLaMA/typed-decisions` at revision
+  `1f659f4ed048febea6b5db8c6f34418d8e38e527`
+  (`all/test-00000-of-00001.parquet`, SHA-256
+  `4f294f218ea1da27f3efef936359389c62ea4d3973a41457732990f1d31b647c`), scored
+  with [`scripts/typed_decisions_benchmark.py`](../scripts/typed_decisions_benchmark.py)
+  using the exact metrics of `bench/score_with_jobs.py`: top-1 accuracy against
+  gold argmax, `KL(gold || pred)` (`1e-9` floor), multi-class Brier score
+  against the soft 3-sample teacher gold distribution, and 10-bin top-label ECE.
+- Each case sends one structured JSON `state` and all **five** typed questions
+  (`choice`, `noul`, `score`) in a single `DecisionModel.systemone(...)` call.
+  On `lightning` and `saif`, all 400 five-question calls execute through the
+  single-pass shared-prefix `_packed_tree_logits` fast path (`1` tree-masked
+  weight-stream pass per 5-question case).
+- Reference benchmarks published by the dataset authors: `0.470` label-frequency
+  prior, `0.704` perfect latent-factor recovery, and `0.735` teacher
+  self-agreement. Per the dataset rules, **general zero-shot models** and
+  **`train`-fitted specialists** are separated below and must not be compared
+  directly.
+
+### Zero-shot general models (`in_domain_train_fitted: false`)
+
+Neither `lightning` nor `saif` has seen `LocalLLaMA/typed-decisions` workflows
+or question schemas during training:
+
+| Model | Accuracy ↑ | KL from gold ↓ | Brier ↓ | ECE (10-bin) ↓ | Warm case p50 (`5` q) | Per-decision p50 | Peak Metal RAM | Report |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `lightning` (`v2.0.6`, 4B Q4) | **0.6810** (`1,362 / 2,000`) | 0.2849 | 0.1503 | **0.0342** | 501.4 ms | 100.3 ms | 3.15 GB | [`typed-decisions-lightning.md`](../benchmarks/reports/public/typed-decisions-lightning.md) |
+| `saif` (`saif-2b-r3`, 2B Q4) | **0.6275** (`1,255 / 2,000`) | **0.2653** | **0.1460** | **0.0412** | **221.2 ms** | **44.2 ms** | **1.79 GB** | [`typed-decisions-saif.md`](../benchmarks/reports/public/typed-decisions-saif.md) |
+
+Zero-shot breakdown by workflow (`500` decisions each) and primitive:
+
+| Slice | `lightning` Acc | `lightning` KL / ECE | `saif` Acc | `saif` KL / ECE |
+| --- | ---: | ---: | ---: | ---: |
+| `agent_trace_observability` (`500`) | **0.5780** | 0.3186 / 0.0812 | 0.5140 | 0.2443 / 0.0357 |
+| `customer_service` (`500`) | **0.7120** | 0.2747 / 0.0513 | 0.7000 | 0.2473 / 0.0532 |
+| `invoice_processing` (`500`) | **0.7680** | 0.3161 / 0.0776 | 0.6660 | 0.3447 / 0.0627 |
+| `security_incidents` (`500`) | **0.6660** | 0.2301 / 0.0406 | 0.6300 | 0.2249 / 0.0763 |
+| `choice` (`600`) | **0.6550** | 0.3383 / 0.0586 | 0.6300 | 0.3031 / 0.0743 |
+| `noul` (`600`) | **0.7683** | 0.1727 / 0.0303 | 0.7017 | 0.2705 / 0.0734 |
+| `score` (`800`) | **0.6350** | 0.3289 / 0.0605 | 0.5700 | 0.2330 / 0.0309 |
+
+### `train`-fitted specialist models (`in_domain_train_fitted: true`)
+
+*Not comparable with zero-shot models above.* `Phocinae/Phocinae-Largha-150M-v1`
+was trained upstream specifically on `LocalLLaMA/typed-decisions`:
+
+| Model | Raw `all/test` Acc ↑ | Upstream curated clean Acc | KL from gold ↓ | Brier ↓ | ECE ↓ | Warm case p50 (`5` q, CPU `fp32`) | Peak RSS | Report |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `largha` (`150M-v1`) | 0.8660 (`1,732 / 2,000`) | **0.791** | 0.0710 | 0.0339 | 0.2067 | **203.3 ms** (`40.7 ms`/dec) | **1.24 GB** | [`typed-decisions-largha.md`](../benchmarks/reports/public/typed-decisions-largha.md) |
+
+> **Transparency note:** `Phocinae/Phocinae-Largha-150M-v1`'s upstream
+> 2026-10-15 model card discloses that an earlier v1.1 500-decision correction
+> pool touched part of `test` (`0.9055` uncurated original-order / `0.8660`
+> under OpenDecision's canonical order-invariant choice sort, vs **`0.791`** on
+> the benchmark maintainers' cleaned re-score). Always quote `largha` as an
+> in-domain `train`-fitted specialist on `typed-decisions` and refer to JevBench
+> 231 (`126 / 231`, `54.5 %`) for its zero-shot out-of-domain accuracy.
+
+---
+
+## Reading the results together
+
+- **`lightning` (`v2.0.6`)** leads zero-shot local accuracy on both public
+  suites (**`208 / 231` (`90.0 %`)** on JevBench and **`0.6810`** with
+  **`0.0342` ECE** on `LocalLLaMA/typed-decisions`), gaining `+7` items on
+  JevBench from internal `<= 4,096`-token two-way reading while scoring all five
+  `typed-decisions` questions per state in one `501.4 ms` `_packed_tree_logits`
+  pass (`3.15–4.21 GB` peak Metal memory).
+- **`saif` (`saif-2b-r3`)** replaces `qwen35` as the low-memory Apple-silicon
+  `auto` fallback (`1.06 GB` weights, `1.79–2.31 GB` peak Metal memory at
+  `4k–8k`), lifting JevBench from `139 / 231` (`60.2 %`) to **`189 / 231`
+  (`81.8 %`)** at `46.9 ms` HTTP p50 and reaching **`0.6275`** zero-shot
+  accuracy (`0.2653` KL, `0.0412` ECE, `221.2 ms` per 5-question case) on
+  `LocalLLaMA/typed-decisions`.
+- **`largha` (`150M-v1`)** provides a fast, zero-flip (`0.0 %` order
+  sensitivity) CPU/ONNX `auto` default off Apple silicon: `21.9 ms` HTTP p50 on
+  JevBench (`91.7 %` on `easy`, `54.5 %` overall) and `203.3 ms` per 5-question
+  case (`40.7 ms`/decision) on CPU `float32` within `1.24 GB` RSS.
+
+## Two-way reading & packed-tree shared-prefix architecture
 
 Hybrid Qwen3.5 decoders interleave three causal `GatedDeltaNet` linear-attention
-layers with one full-attention layer. When internal two-way reading is enabled
-(`two_way=True`, capped at `TWO_WAY_MAX_TOKENS = 4,096`), full-attention layers
-run unmasked (`mask=None` in MLX Metal SDPA; `is_causal=False` with unallocated
-`attention_mask=None` in PyTorch SDPA/eager) while `GatedDeltaNet` layers retain
-their causal `ssm_mask` recurrence. Neither runtime materializes an `[S, S]`
-mask tensor, and only the final token's hidden state (`hidden_states[:, -1:, :]`
-or `logits_to_keep=1`) is projected to vocabulary logits.
+layers with one full-attention layer:
 
-- **KV-cache invariant:** because state tokens attend forward to question and
-  option tokens in full-attention layers, prompts up to `4,096` tokens never
-  reuse a cached state KV prefix (`shared_state_encoding=False`, `cache=None`);
-  prompts above `4,096` tokens automatically fall back to one-way causal
-  execution with prefix caching intact.
-- **Startup bidirectionality probe:** at `load()`, an 8-token probe compares
-  two-way against one-way last-token logits and raises `BackendError` if they do
-  not diverge, catching any silent causal fallback.
-- **Measured Apple-silicon probe and 4,096-token Metal memory** (isolated
-  single-model runs, `MLX_CACHE_LIMIT_BYTES = 256 MiB`, graph flushed every
-  4 layers at `>= 1,024` tokens):
-  - `qwen35` (`mlx-community/Qwen3.5-2B-4bit`): startup probe `38.2 ms` cold
-    (`22.5 ms` warm, `max |Δlogit| = 3.84`), `2.17 GB` peak Metal memory at
-    `4,096` tokens.
-  - `saif` (`Ggabc/saif-2b-r3-mlx-4bit`, pure-text 2B): `max |Δlogit| = 0.66`,
-    `2.17 GB` peak Metal memory at `4,096` tokens (`2.31 GB` at `8,192` tokens,
-    `2.41 GB` at `16,384` tokens, within the `2.60 GB` fallback budget).
-  - `lightning` (`Ggabc/h2o-lightning-4b-v2.0.6-mlx-4bit`, `v2.0.6`): startup
-    probe `73.3 ms` cold (`49.1 ms` warm, `max |Δlogit| = 1.08`), `4.21 GB`
-    peak Metal memory at `4,096` tokens (`4.12 GB` at `8,192` tokens, within
-    the `4.50 GB` budget).
-- **Checkpoint alignment:** H2O-Lightning 4B `v2.0.6` was trained two-way under
-  the Cygnet trimmed contract (`cygnet-trimmed-v2`) and enables `two_way=True`
-  by default through `MODEL_SPECS["lightning"]["two_way"]`, lifting accuracy on
-  the 231 public items from `201 / 231` (`87.0 %`, one-way) to `208 / 231`
-  (`90.0 %`, two-way).
+- **Single-question requests (`<= 4,096` tokens):** full-attention layers run
+  unmasked (`mask=None` in MLX Metal SDPA; `is_causal=False` with unallocated
+  `attention_mask=None` in PyTorch) while `GatedDeltaNet` layers retain their
+  causal `ssm_mask` recurrence, verified at `load()` by an 8-token divergence
+  probe (`max |Δlogit| = 1.08` on `lightning`, `0.66` on `saif`).
+- **Multi-question shared-state requests (`ask` / `/v1/systemone` with `>= 2`
+  questions up to `2,048` packed tokens):** `_packed_tree_logits` evaluates the
+  shared state prefix once and branches all `K` question suffixes in a single
+  tree-masked weight-stream pass (broadcasting the `GatedDeltaNet` conv tail and
+  recurrent `ssm_state` cleanly across branches), scoring 5-question
+  `typed-decisions` cases in `501.4 ms` (`lightning`) and `221.2 ms` (`saif`).
+- **Vocabulary projection bound:** every decoder and `lightning_vision` pass
+  projects only the final token (`hidden_states[:, -1:, :]` / `logits_to_keep=1`),
+  keeping all runs comfortably inside `<= 4.50 GB` on 16 GB Apple Silicon.

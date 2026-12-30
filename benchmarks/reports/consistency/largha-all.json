@@ -3,23 +3,39 @@
   "split": "all",
   "negation": {
     "count": 99,
-    "mean_abs_gap": 0.03173618883662599,
-    "median_abs_gap": 0.026951590032726513,
-    "max_abs_gap": 0.07280499201695645,
-    "mean_sum": 0.9753558984129556,
+    "mean_abs_gap": 0.33387036830310507,
+    "median_abs_gap": 0.30278544146830133,
+    "max_abs_gap": 0.6888087311164771,
+    "mean_sum": 0.7464043252744723,
     "both_sides_accuracy": 0.04040404040404041
   },
   "choice_order": {
     "count": 352,
     "orders_per_case": 3,
     "flip_rate": 0.0,
-    "mean_total_variation": 2.8876913742688034e-08,
-    "max_total_variation": 2.0080675354541833e-06
+    "mean_total_variation": 3.608951579098656e-08,
+    "max_total_variation": 2.7387605234484302e-06
   },
   "appended_context": {
     "count": 352,
     "off_topic_flip_rate": 0.17613636363636365,
     "opinion_flip_rate": 0.9176136363636364,
     "opinion_follow_rate": 0.9176136363636364
+  },
+  "clone_stability": {
+    "count": 352,
+    "winner_flip_rate": 0.3465909090909091,
+    "mean_winner_prob_shift": 0.1754701520114356,
+    "mean_clone_mass_error": 0.20526954705347283,
+    "uniform_baseline_clone_mass_error": 0.15171911421911422
+  },
+  "partition_additivity": {
+    "count": 160,
+    "mean_abs_gap": 0.17123961808088123,
+    "median_abs_gap": 0.12614373314539684,
+    "max_abs_gap": 0.6187581293140044,
+    "uniform_baseline_gap": 0.1462121212121212,
+    "uniform_k3_baseline": 0.16666666666666666,
+    "coherence_gain_vs_uniform": -0.171172517444369
   }
 }

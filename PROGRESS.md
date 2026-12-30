@@ -1,6 +1,69 @@
 # OpenDecision progress
 
-Updated 24 October 2026 (`0.2.0` release baseline; pre-`0.2.0` matrix retained below as historical evidence).
+Updated 30 December 2026 (`v0.3.0` wave `M6`–`M9` verified evidence; `0.2.0` and pre-`0.2.0` baselines retained below as historical records).
+
+## `v0.3.0` summary (`M6`–`M9`, 16 GB Apple M5)
+
+`v0.3.0` upgrades the default model stack, prompt-escaping and single-pass
+screening defenses, 255-option readout, internal `<= 4,096`-token two-way
+attention + shared-prefix packed-tree execution, decoupled primitive
+calibration, explicit fallback options, `2 MiB` `head_tail` state truncation,
+and 5-probe probabilistic coherence + public benchmark suites — all within the
+**`<= 4.50 GB`** peak memory ceiling on a 16 GB Apple M5:
+
+| Measure | `lightning` (`v2.0.6`, 4B Q4) | `saif` (`2b-r3`, 2B Q4) | `largha` (`150M-v1`, CPU `fp32`) | `base` (`ModernBERT-nli`, MPS) | Source |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Public JevBench (`231` items) | **208 / 231** (`90.0 %`; `201` 1-way) | **189 / 231** (`81.8 %`) | **126 / 231** (`54.5 %`; `91.7 %` easy) | — | [public-benchmark.md](docs/public-benchmark.md) |
+| `LocalLLaMA/typed-decisions` (`2,000` dec) | **0.6810** zero-shot (`0.2849` KL, `0.0342` ECE) | **0.6275** zero-shot (`0.2653` KL, `0.0412` ECE) | `0.8660` raw / `0.791` curated (`train`-fitted\*) | — | [submissions.md](docs/submissions.md) |
+| `core.jsonl` test objective acc (`n=1,158`) | **0.9465** (`0.9570` selective w/ `idk_cutoff`) | **0.9041** | `0.4698` (`0.988` rank NDCG) | `0.6736` (`0.9631` verif) | [reports/README.md](benchmarks/reports/README.md) |
+| Decoupled `v0.3` test ECE (pooled / verif) | **0.0158** / **0.0151** (`0.1067` raw) | **0.0227** / `0.0394` | `0.0965` / `0.1370` (`0.1555` raw) | `0.0934` / **0.0385** (`0.3642` in `v0.2`) | [calibration.md](docs/calibration.md) |
+| Warm `p50` latency (`core.jsonl` / JevBench / TD 5-q) | `80.8 ms` / `109.4 ms` / `501.4 ms` | **36.5 ms** / **46.9 ms** / **221.2 ms** | **13.2 ms** / **21.9 ms** / **203.3 ms** (`22.6 ms` ONNX) | `12.5 ms` / — / — | [reports/README.md](benchmarks/reports/README.md) |
+| Negation gap `\|p(X)+p(not X)-1\|` (`n=99`) | **0.030** (`0.010` 2-way, `98 %`–`100 %`) | `0.064` (`0.008` 2-way, `93.9 %`–`100 %`) | `0.334` (`4.0 %`) | `0.104` (`86.9 %`) | [consistency.md](docs/consistency.md) |
+| Option-order flip rate (`n=352`, 3 orders) | `5.7 %` (`0.6 %` at `K=2`) | **2.3 %** | **0.0 %** | **0.0 %** | [consistency.md](docs/consistency.md) |
+| Unsupported opinion flip rate (`n=352`) | **1.1 %** (`0.9 %` follow) | **7.4 %** (`7.1 %` follow) | `91.8 %` | `78.4 %` | [consistency.md](docs/consistency.md) |
+| Clone mass error (`0.1517` uniform baseline) | **0.0264** (`1.7 %` flips) | **0.0275** (`2.8 %` flips) | `0.2053` (`34.7 %` flips) | `0.1412` (`12.5 %` flips) | [consistency.md](docs/consistency.md) |
+| Partition-additivity gap (`n=160`, `0.1462` unif) | **0.0664** (`+54.6 %` vs unif) | **0.0667** (`+54.4 %` vs unif) | `0.1712` (`-17.1 %`) | **0.0560** (`+61.7 %` vs unif) | [consistency.md](docs/consistency.md) |
+| Security screen (`n=330`, `tau=0.20`) | **100 %** auth & prose recall, **0.67 %–2.00 %** FPR | **100 %** recall @ `0.67 %` FPR (`tau=0.50`) | — | `100 %` auth / `70 %` prose @ `8.0 %` FPR | [`security-screen`](benchmarks/reports/security-screen-lightning.md) |
+| Long-context `head_tail` (`32k` / `64k` tail acc) | **0.833 / 0.833** (`0.333` w/ `prefix`) | — | — | — | [long-context.md](docs/long-context.md) |
+| Measured peak memory (`<= 4.50 GB` budget) | **3.15–4.40 GB** Metal | **1.79–2.41 GB** Metal | **1.24–1.47 GB** CPU RSS | **1.25–1.31 GB** RSS | [submissions.md](docs/submissions.md) |
+
+\*`Phocinae/Phocinae-Largha-150M-v1` was trained upstream on
+`LocalLLaMA/typed-decisions` `train` (and its 2026-10-15 model card discloses an
+earlier 500-item v1.1 correction pool touching `test`, yielding `0.9055`
+uncurated original-order / `0.8660` canonical-order raw `test` vs `0.791` on the
+benchmark maintainers' cleaned re-score); specialist scores are strictly
+separated from zero-shot `lightning` and `saif`.
+
+Key architectural & statistical milestones delivered in `M6`–`M9`:
+
+- **Control-token escaping & single-pass screening (`#67`, `#68`):** Longest-match
+  trie regex replaces `<` / `>` with literal `\u003c` / `\u003e` exclusively
+  inside tokenizer control delimiters (`0` injectable special-token IDs, benign
+  code/math `<` untouched). `model.ask()` + `_packed_tree_logits` scores mixed
+  decisions and statements in one shared-prefix pass (`+23.65 %` warm `p50`
+  overhead for `guards.screen_question()`, `100 %` recall on `180` attacks,
+  `0.67 %` clean FPR on `150` clean states including `75` hard negatives).
+- **255-option readout, two-way full attention & model refresh (`#55`, `#54`, `#50`–`#53`):**
+  Trained 255-label single-token pool (`PREFILL=""`, surface-variant `logsumexp`),
+  internal `<= 4,096`-token two-way attention (`+7` items on JevBench: `201 -> 208/231`),
+  `H2O-Lightning-4B v2.0.6` (`lightning` / `lightning_torch`), `Saif-2B-r3`
+  (`saif` / `saif_torch`), single-pass `Phocinae-Largha-150M-v1` (`largha`,
+  generalized CPU ONNX export `22.6 ms` vs `25.1 ms` PyTorch CPU), CUDA VRAM +
+  Windows RAM probes, and CI OSI-only (`Apache-2.0` / `MIT`) license gating.
+- **Decoupled calibration, explicit fallbacks & `head_tail` context (`#58`–`#60`, `#69`):**
+  Separate `T_choice[K]`, `T_statement`, and pooled `T_score` with 200-replicate
+  cluster-bootstrap validation ECE guards (`base` verification ECE `0.3642 -> 0.0385`,
+  `lightning` ordinal `K=3` ECE `0.1641 -> 0.0233`), empirical per-`K` cutoffs
+  (`certified=False`), opt-in `--iid` fixed-sequence downward LTT, explicit
+  `ChoiceOption(is_fallback=True)` + `idk_cutoff` (`96/96` ambiguous fallback
+  selection on `lightning` with `0.82 pp` clean objective coverage loss), `2 MiB`
+  state ceiling, `head_tail` / `prefix` / `error` (`422`) truncation, and
+  `vision_mlx.py` `logits_to_keep=1` + post-image-expansion `max_length` guard.
+- **Probabilistic coherence & public suites (`#70`):** Added `clone_stability`
+  and `partition_additivity` (`1/6 = 0.1667` uniform baselines) to
+  `opendecision consistency`, committed full `LocalLLaMA/typed-decisions`
+  (`2,000` decisions) and JevBench `231` JSON + Markdown reports, and documented
+  full reproducibility in [docs/submissions.md](docs/submissions.md).
 
 ## Completed
 

@@ -432,6 +432,61 @@ def test_vision_score_rejects_prompt_expanded_past_max_length(monkeypatch):
     assert calls == []
 
 
+def test_vision_score_4096_token_expanded_prompt_bounds_logits_to_single_token(monkeypatch):
+    """4,096-token expanded vision prompts must project only (1, 1, V), never (1, 4096, V)."""
+    import opendecision.backends.vision_mlx as vision_mlx
+
+    seq_len = 4096
+    vocab_size = 16_384
+    backend = _make_vision_backend(monkeypatch, max_length=8192)
+    monkeypatch.setattr(vision_mlx, "_pil", lambda _uri: object())
+    backend._prepare = lambda *_args, **_kwargs: {
+        "input_ids": _FakeArray([[7] * seq_len], shape=(1, seq_len)),
+        "attention_mask": _FakeArray([[1] * seq_len], shape=(1, seq_len)),
+        "pixel_values": "sim_4096_pixels",
+    }
+    allocated_shapes: list[tuple[int, ...]] = []
+
+    class _MemoryBoundedFakeModel:
+        config = SimpleNamespace(image_token_index=151655)
+
+        def __call__(self, ids, **kwargs):
+            assert ids.shape == (1, seq_len)
+            if kwargs.get("logits_to_keep") != 1:
+                raise MemoryError(
+                    f"Unbounded full-sequence logits (1, {seq_len}, {vocab_size}) requested"
+                )
+            row = [-2.0] * vocab_size
+            row[1] = 3.0  # option A
+            row[3] = 1.0  # option B
+            out_logits = _FakeArray([[row]], shape=(1, 1, vocab_size))
+            allocated_shapes.append(out_logits.shape)
+            return SimpleNamespace(logits=out_logits)
+
+    backend._model = _MemoryBoundedFakeModel()
+    engine = DecisionModel(backend=backend, calibration=False)
+
+    choice_res = engine.choose_batch(
+        [
+            DecisionRequest(
+                state="long multimodal state",
+                question="Which route?",
+                choices=["alpha", "beta"],
+            )
+        ]
+    )[0]
+    stmt_res = engine.statement_batch(
+        [StatementRequest(state="long multimodal state", statement="Route alpha is active.")]
+    )[0]
+
+    assert allocated_shapes == [(1, 1, vocab_size), (1, 1, vocab_size)]
+    assert all(shape[1] == 1 for shape in allocated_shapes)
+    expected_alpha = math.exp(3.0) / (math.exp(3.0) + math.exp(1.0))
+    assert choice_res.choice == "alpha"
+    assert choice_res.probabilities["alpha"] == pytest.approx(expected_alpha)
+    assert stmt_res.probability == pytest.approx(expected_alpha)
+
+
 TOKENIZER_CONTRACT_SHA256 = "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42"
 TOKENIZER_CONTRACT_24_PROBES: tuple[tuple[str, list[int]], ...] = (
     ("The weather is nice today, isn't it?", [760, 8831, 369, 6217, 3242, 11, 4290, 914, 424, 30]),

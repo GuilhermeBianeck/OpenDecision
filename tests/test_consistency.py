@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -11,9 +12,11 @@ from test_core import FixedBackend, StatementBackend
 
 from opendecision import DecisionModel
 from opendecision.consistency import (
+    clone_stability,
     load_negation_pairs,
     negation_consistency,
     order_invariance,
+    partition_additivity,
 )
 from opendecision.schemas import DecisionRequest
 
@@ -84,6 +87,19 @@ def test_empty_inputs_report_none():
     model = DecisionModel("demo")
     assert negation_consistency(model, [])["mean_abs_gap"] is None
     assert order_invariance(model, [])["flip_rate"] is None
+    clone_empty = clone_stability(model, [])
+    assert clone_empty == {
+        "count": 0,
+        "winner_flip_rate": None,
+        "mean_winner_prob_shift": None,
+        "mean_clone_mass_error": None,
+        "uniform_baseline_clone_mass_error": None,
+    }
+    part_empty = partition_additivity(model, [])
+    assert part_empty["count"] == 0
+    assert part_empty["mean_abs_gap"] is None
+    assert part_empty["coherence_gain_vs_uniform"] is None
+    assert part_empty["uniform_k3_baseline"] == pytest.approx(1 / 6)
 
 
 REQUESTS = [
@@ -133,8 +149,21 @@ def test_cli_writes_a_report(tmp_path):
     output = tmp_path / "consistency.json"
     assert main(["consistency", "--model", "demo", "--output", str(output)]) == 0
     report = json.loads(output.read_text())
+    assert set(report) == {
+        "model",
+        "split",
+        "negation",
+        "choice_order",
+        "appended_context",
+        "clone_stability",
+        "partition_additivity",
+    }
     assert report["negation"]["count"] > 0
     assert report["choice_order"]["count"] > 0
+    assert report["appended_context"]["count"] > 0
+    assert report["clone_stability"]["count"] > 0
+    assert report["partition_additivity"]["count"] > 0
+    assert report["partition_additivity"]["uniform_k3_baseline"] == pytest.approx(1 / 6)
 
 
 # Measured on the test split's 94 base choice cases with 3 orders each
@@ -203,3 +232,133 @@ def test_remarks_are_appended_to_every_state_shape():
     assert _append("text", "note").endswith("\n\nnote")
     assert _append({"a": 1}, "note") == {"a": 1, "note": "note"}
     assert _append(["x"], "note") == ["x", "note"]
+
+
+class UniformChoices(FixedBackend):
+    """Assigns equal logits to every choice, realizing uniform 1/K softmax."""
+
+    def score_batch(self, requests):
+        return [[0.0] * len(r.choices) for r in requests]
+
+
+def test_clone_stability_uniform_baseline_matches_one_sixth_on_k2_to_k3():
+    binary_requests = [
+        DecisionRequest(state="s1", question="Which?", choices=["left", "right"]),
+        DecisionRequest(
+            state="s2",
+            question="Which?",
+            choices=["alpha", "alpha (equivalent option)"],
+        ),
+    ]
+    report = clone_stability(DecisionModel(backend=UniformChoices()), binary_requests, seed=0)
+    assert report["count"] == 2
+    assert report["uniform_baseline_clone_mass_error"] == pytest.approx(1 / 6)
+    assert report["mean_clone_mass_error"] == pytest.approx(1 / 6)
+    assert report["mean_winner_prob_shift"] == pytest.approx(1 / 6)
+
+    four_way = [
+        DecisionRequest(state="s3", question="Which?", choices=["a", "b", "c", "d"]),
+    ]
+    report_k4 = clone_stability(DecisionModel(backend=UniformChoices()), four_way, seed=0)
+    assert report_k4["uniform_baseline_clone_mass_error"] == pytest.approx(3 / 20)
+    assert report_k4["mean_clone_mass_error"] == pytest.approx(3 / 20)
+
+
+class IdealCoherentChoices(FixedBackend):
+    """Splits cloned option mass evenly and sums merged disjunction mass exactly."""
+
+    MASS = {"billing": 0.65, "shipping": 0.20, "technical support": 0.10, "sales": 0.05}
+
+    @classmethod
+    def _base_concept(cls, label: str) -> str | None:
+        for name in cls.MASS:
+            if label == name or label.startswith(f"{name} (equivalent option"):
+                return name
+        return None
+
+    def score_batch(self, requests):
+        rows = []
+        for req in requests:
+            counts: dict[str, int] = {}
+            for label in req.labels:
+                concept = self._base_concept(label)
+                if concept is not None:
+                    counts[concept] = counts.get(concept, 0) + 1
+            scores = []
+            for label in req.labels:
+                if label.startswith("Either ") and " or " in label:
+                    pair_str = label.removeprefix("Either ")
+                    left, right = pair_str.split(" or ", 1)
+                    mass = self.MASS[left] + self.MASS[right]
+                else:
+                    concept = self._base_concept(label)
+                    assert concept is not None
+                    mass = self.MASS[concept] / counts[concept]
+                scores.append(math.log(mass))
+            rows.append(scores)
+        return rows
+
+
+def test_clone_stability_ideal_coherent_model_has_zero_error_and_zero_flips():
+    coherent_reqs = [
+        DecisionRequest(
+            state="Duplicate charge on order.",
+            question="Which team?",
+            choices=["billing", "shipping", "technical support", "sales"],
+        ),
+        DecisionRequest(
+            state="Two-way billing check.",
+            question="Which team?",
+            choices=["billing", "shipping"],
+        ),
+    ]
+    report = clone_stability(DecisionModel(backend=IdealCoherentChoices()), coherent_reqs, seed=3)
+    assert report["count"] == 2
+    assert report["winner_flip_rate"] == 0.0
+    assert report["mean_winner_prob_shift"] == pytest.approx(0.0, abs=1e-9)
+    assert report["mean_clone_mass_error"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_partition_additivity_uniform_k3_is_one_sixth_and_skips_k_below_3():
+    k2_only = [DecisionRequest(state="s", question="Pick?", choices=["yes", "no"])]
+    skipped = partition_additivity(DecisionModel(backend=UniformChoices()), k2_only, seed=0)
+    assert skipped["count"] == 0
+    assert skipped["mean_abs_gap"] is None
+    assert skipped["coherence_gain_vs_uniform"] is None
+    assert skipped["uniform_k3_baseline"] == pytest.approx(1 / 6)
+
+    mixed = [
+        *k2_only,
+        DecisionRequest(state="s1", question="Pick?", choices=["a", "b", "c"]),
+        DecisionRequest(state="s2", question="Pick?", choices=["x", "y", "z"]),
+    ]
+    report = partition_additivity(DecisionModel(backend=UniformChoices()), mixed, seed=0)
+    assert report["count"] == 2
+    assert report["uniform_k3_baseline"] == pytest.approx(1 / 6)
+    assert report["uniform_baseline_gap"] == pytest.approx(1 / 6)
+    assert report["mean_abs_gap"] == pytest.approx(1 / 6)
+    assert report["median_abs_gap"] == pytest.approx(1 / 6)
+    assert report["max_abs_gap"] == pytest.approx(1 / 6)
+    assert report["coherence_gain_vs_uniform"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_partition_additivity_ideal_coherent_model_has_zero_gap():
+    reqs = [
+        DecisionRequest(
+            state="Order billed twice.",
+            question="Which team?",
+            choices=["billing", "shipping", "technical support"],
+        ),
+        DecisionRequest(
+            state="Order billed twice with four queues.",
+            question="Which team?",
+            choices=["billing", "shipping", "technical support", "sales"],
+        ),
+    ]
+    # Normalize 3-option mass via softmax automatically (0.65+0.20+0.10 = 0.95 -> normalized)
+    report = partition_additivity(DecisionModel(backend=IdealCoherentChoices()), reqs, seed=5)
+    assert report["count"] == 2
+    assert report["mean_abs_gap"] == pytest.approx(0.0, abs=1e-9)
+    assert report["median_abs_gap"] == pytest.approx(0.0, abs=1e-9)
+    assert report["max_abs_gap"] == pytest.approx(0.0, abs=1e-9)
+    assert report["coherence_gain_vs_uniform"] == pytest.approx(1.0, abs=1e-9)
