@@ -615,14 +615,28 @@ def decision_candidate_texts(request: Any, prompt_format: str | None) -> list[st
     return list(request.candidate_texts)
 
 
+def _resolve_noul_options(
+    request: Any,
+) -> tuple[str, tuple[tuple[bool, str], ...]] | None:
+    noul_opts = getattr(request, "_noul_options", None)
+    if noul_opts is not None:
+        return noul_opts
+    statement = getattr(request, "statement", None)
+    if isinstance(statement, str):
+        from opendecision.guards import GUARD_NOUL_SPECS
+
+        return GUARD_NOUL_SPECS.get(statement)
+    return None
+
+
 def decision_statement_spec(
     request: Any,
     prompt_format: str,
     escape_fn: Any,
 ) -> tuple[str, list[str], bool]:
     """Return ``(safe_question, safe_options, true_is_first)`` for statement scoring."""
+    noul_opts = _resolve_noul_options(request)
     if prompt_format == "saif-di-v1":
-        noul_opts = getattr(request, "_noul_options", None)
         if noul_opts is not None:
             raw_question, pairs = noul_opts
             by_bool = {bool(flag): text for flag, text in pairs}
@@ -635,7 +649,6 @@ def decision_statement_spec(
             )
         return escape_fn(request.statement), list(DECISION_STATEMENT_OPTIONS_SAIF_V1), False
     if prompt_format == "cygnet-trimmed-v2":
-        noul_opts = getattr(request, "_noul_options", None)
         if noul_opts is not None:
             raw_question, pairs = noul_opts
             safe_opts = [escape_fn(text) for _, text in pairs]
@@ -771,6 +784,7 @@ class DecoderBackend:
         self._letter_ids: list[int] = []
         self._readout: LabelReadout | None = None
         self._active_counts: list[int] | None = None
+        self._share_prefix: bool = False
         self._lock = threading.RLock()
         self._truncated_states = 0
         self.load_time_ms: float | None = None
@@ -1089,8 +1103,9 @@ class DecoderBackend:
             )
         prefix_ids = self._fit_prefix(state_text, self.max_length - longest)
         counts = self._active_counts
+        use_two_way = self.two_way and not self._share_prefix
         needs_one_way = any(
-            not (self.two_way and len(prefix_ids) + len(ids) <= TWO_WAY_MAX_TOKENS)
+            not (use_two_way and len(prefix_ids) + len(ids) <= TWO_WAY_MAX_TOKENS)
             for ids in suffix_ids
         )
         cache = self._prefix_cache(prefix_ids) if needs_one_way else None
@@ -1098,7 +1113,7 @@ class DecoderBackend:
         rows: list[list[float]] = []
         for idx, ids in enumerate(suffix_ids):
             count = counts[idx] if counts is not None else None
-            if self.two_way and len(prefix_ids) + len(ids) <= TWO_WAY_MAX_TOKENS:
+            if use_two_way and len(prefix_ids) + len(ids) <= TWO_WAY_MAX_TOKENS:
                 rows.append(self._two_way_letter_logprobs(prefix_ids + ids, count))
             elif custom_one_way:
                 rows.append(self._letter_logprobs(cache, len(prefix_ids), ids))
@@ -1245,10 +1260,12 @@ class DecoderBackend:
                     ]
                     suffixes = [self._question_text(q, opts) for q, opts, _ in specs]
                     self._active_counts = [len(opts) for _, opts, _ in specs]
+                    self._share_prefix = len(indexes) > 1
                     try:
                         rows = self._guard(lambda: self._run_group(state_text, suffixes))
                     finally:
                         self._active_counts = None
+                        self._share_prefix = False
                     for index, row, (_, _, true_first) in zip(indexes, rows, specs):
                         results[index] = (
                             [row[0], DECISION_NO_UNKNOWN, row[1]]
@@ -1266,10 +1283,12 @@ class DecoderBackend:
                         for index in indexes
                     ]
                     self._active_counts = [len(STATEMENT_OPTIONS)] * len(suffixes)
+                    self._share_prefix = len(indexes) > 1
                     try:
                         rows = self._guard(lambda: self._run_group(state_text, suffixes))
                     finally:
                         self._active_counts = None
+                        self._share_prefix = False
                     for index, row in zip(indexes, rows):
                         results[index] = row[: len(STATEMENT_OPTIONS)]
             self._warn_truncation("statements")
@@ -1279,3 +1298,109 @@ class DecoderBackend:
             ):
                 raise BackendError("Backend returned missing or non-finite statement scores.")
             return rows
+
+    def score_mixed(
+        self,
+        decisions: list[DecisionRequest],
+        statements: list[StatementRequest],
+    ) -> tuple[list[list[float]], list[list[float]]]:
+        """Score mixed candidate decisions and statements in one shared-state prefill pass."""
+        if not decisions and not statements:
+            return [], []
+        with self._lock:
+            self.load()
+            self._truncated_states = 0
+            for request in decisions:
+                if len(request.choices) > self.max_options:
+                    raise BackendError(
+                        f"{self.name} scores at most {self.max_options} options per question; "
+                        f"got {len(request.choices)}."
+                    )
+            items: list[tuple[str, int, Any]] = [
+                *[("d", idx, req) for idx, req in enumerate(decisions)],
+                *[("s", idx, req) for idx, req in enumerate(statements)],
+            ]
+            d_results: list[list[float] | None] = [None] * len(decisions)
+            s_results: list[list[float] | None] = [None] * len(statements)
+            for state_text, group_indexes in self._grouped(
+                [self._escape(self._request_state_text(req)) for _, _, req in items]
+            ).items():
+                suffixes: list[str] = []
+                suffix_counts: list[int] = []
+                plan: list[tuple[str, int, Any, Any]] = []
+                for item_idx in group_indexes:
+                    kind, out_idx, req = items[item_idx]
+                    if kind == "d":
+                        texts = [self._escape(text) for text in self._candidates(req)]
+                        question = self._escape(req.question)
+                        count = len(texts)
+                        rotation = sorted(
+                            {
+                                round(step * count / self.permutations) % count
+                                for step in range(self.permutations)
+                            }
+                        )
+                        for shift in rotation:
+                            rotated = texts[shift:] + texts[:shift]
+                            suffixes.append(self._question_text(question, rotated))
+                            suffix_counts.append(count)
+                        plan.append(("d", out_idx, count, rotation))
+                    elif self.prompt_format is not None:
+                        safe_q, safe_opts, true_first = decision_statement_spec(
+                            req, self.prompt_format, self._escape
+                        )
+                        suffixes.append(self._question_text(safe_q, safe_opts))
+                        suffix_counts.append(len(safe_opts))
+                        plan.append(("s_fmt", out_idx, true_first, None))
+                    else:
+                        suffixes.append(
+                            self._question_text(
+                                STATEMENT_QUESTION.format(statement=self._escape(req.statement)),
+                                list(STATEMENT_OPTIONS),
+                            )
+                        )
+                        suffix_counts.append(len(STATEMENT_OPTIONS))
+                        plan.append(("s_gen", out_idx, None, None))
+                self._active_counts = suffix_counts
+                self._share_prefix = len(group_indexes) > 1
+                try:
+                    rows = self._guard(lambda: self._run_group(state_text, suffixes))
+                finally:
+                    self._active_counts = None
+                    self._share_prefix = False
+                cursor = 0
+                for step_kind, out_idx, arg1, arg2 in plan:
+                    if step_kind == "d":
+                        count = int(arg1)
+                        rotation = arg2
+                        totals = [0.0] * count
+                        for shift in rotation:
+                            row = rows[cursor]
+                            cursor += 1
+                            for option in range(count):
+                                totals[option] += row[(option - shift) % count]
+                        d_results[out_idx] = [total / len(rotation) for total in totals]
+                    elif step_kind == "s_fmt":
+                        row = rows[cursor]
+                        cursor += 1
+                        s_results[out_idx] = (
+                            [row[0], DECISION_NO_UNKNOWN, row[1]]
+                            if arg1
+                            else [row[1], DECISION_NO_UNKNOWN, row[0]]
+                        )
+                    else:
+                        row = rows[cursor]
+                        cursor += 1
+                        s_results[out_idx] = row[: len(STATEMENT_OPTIONS)]
+            self._warn_truncation("question and options" if decisions else "statements")
+            d_scores = [row for row in d_results if row is not None]
+            s_scores = [row for row in s_results if row is not None]
+            if len(d_scores) != len(decisions) or not all(
+                math.isfinite(value) for row in d_scores for value in row
+            ):
+                raise BackendError("Backend returned missing or non-finite candidate scores.")
+            if len(s_scores) != len(statements) or not all(
+                math.isfinite(value) for row in s_scores for value in row
+            ):
+                raise BackendError("Backend returned missing or non-finite statement scores.")
+            return d_scores, s_scores

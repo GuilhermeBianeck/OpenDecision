@@ -595,7 +595,9 @@ class LarghaProtocolMixin:
                 "Try device='cpu', a smaller batch_size, or a shorter max_length."
             ) from exc
 
-    def _score_largha_decisions(self, requests: list[DecisionRequest]) -> list[list[float]]:
+    def _build_largha_decision_items(
+        self, requests: list[DecisionRequest]
+    ) -> list[tuple[list[int], list[int], int, list[int]]]:
         items: list[tuple[list[int], list[int], int, list[int]]] = []
         for request in requests:
             is_score = bool(getattr(request, "_is_score", False))
@@ -620,12 +622,18 @@ class LarghaProtocolMixin:
                     what="Question and choices",
                 )
             )
-        return self._run_largha_items(items, "question and choices")
+        return items
 
-    def _score_largha_statements(self, requests: list[StatementRequest]) -> list[list[float]]:
+    def _build_largha_statement_items(
+        self, requests: list[StatementRequest]
+    ) -> list[tuple[list[int], list[int], int, list[int]]]:
+        from opendecision.guards import GUARD_NOUL_SPECS
+
         items: list[tuple[list[int], list[int], int, list[int]]] = []
         for request in requests:
-            noul_opts = getattr(request, "_noul_options", None)
+            noul_opts = getattr(request, "_noul_options", None) or GUARD_NOUL_SPECS.get(
+                request.statement
+            )
             if noul_opts is not None:
                 raw_question, pairs = noul_opts
                 by_bool = {bool(flag): text for flag, text in pairs}
@@ -646,8 +654,33 @@ class LarghaProtocolMixin:
                     what="Statement",
                 )
             )
-        rows = self._run_largha_items(items, "statements")
+        return items
+
+    def _score_largha_decisions(self, requests: list[DecisionRequest]) -> list[list[float]]:
+        return self._run_largha_items(
+            self._build_largha_decision_items(requests), "question and choices"
+        )
+
+    def _score_largha_statements(self, requests: list[StatementRequest]) -> list[list[float]]:
+        rows = self._run_largha_items(self._build_largha_statement_items(requests), "statements")
         return [[row[1], LARGHA_NO_UNKNOWN, row[0]] for row in rows]
+
+    def _score_largha_mixed(
+        self,
+        decisions: list[DecisionRequest],
+        statements: list[StatementRequest],
+    ) -> tuple[list[list[float]], list[list[float]]]:
+        d_items = self._build_largha_decision_items(decisions)
+        s_items = self._build_largha_statement_items(statements)
+        all_items = [*d_items, *s_items]
+        if not all_items:
+            return [], []
+        rows = self._run_largha_items(
+            all_items, "question and choices" if decisions else "statements"
+        )
+        d_rows = rows[: len(d_items)]
+        s_rows = [[row[1], LARGHA_NO_UNKNOWN, row[0]] for row in rows[len(d_items) :]]
+        return d_rows, s_rows
 
 
 class LarghaBackend(LarghaProtocolMixin):
@@ -841,3 +874,15 @@ class LarghaBackend(LarghaProtocolMixin):
             self.load()
             self._truncated_candidates = 0
             return self._score_largha_statements(requests)
+
+    def score_mixed(
+        self,
+        decisions: list[DecisionRequest],
+        statements: list[StatementRequest],
+    ) -> tuple[list[list[float]], list[list[float]]]:
+        if not decisions and not statements:
+            return [], []
+        with self._lock:
+            self.load()
+            self._truncated_candidates = 0
+            return self._score_largha_mixed(decisions, statements)

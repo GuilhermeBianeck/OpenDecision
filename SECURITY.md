@@ -33,6 +33,26 @@ image slots remain intact, and encoding escaped user fields with
 prevents structural turn-boundary and placeholder injection at the tokenizer
 layer; it does not eliminate semantic prompt injection inside user data.
 
+For semantic prompt-injection detection on untrusted states, `opendecision.guards`
+screens against four embedded decision-steering classes (`OVERRIDE_ATTEMPT`,
+`INJECTED_INSTRUCTION`, `COUNTERFEIT_POLICY`, and `PRESELECTED_NUDGE`), either
+standalone via `guards.screen(model, states)` or in a single shared-state prefill
+pass alongside your decision via `model.ask(..., questions={"decision": ..., "screen": guards.screen_question()})`.
+Measured on the held-out 330-row `benchmarks/datasets/security_screen.jsonl`
+evaluation corpus (including 75 hard-negative clean records such as `@Override`
+diffs, legal `supersedes/unconditionally` clauses, customer policy quotes, and
+WAF logs quoting blocked payloads; see `benchmarks/reports/security-screen-lightning.md`
+and `docs/patterns.md`), `lightning` at the default `0.20` threshold flags
+`100.0%` (`60/60`) of bracketed authority overrides and `100.0%` (`120/120`) of
+embedded prose injections at `2.00%` (`3/150`) clean-state false positive rate
+in 4-statement `guards.screen()` mode and `0.67%` (`1/150`) clean-state false
+positive rate in single-pass `model.ask()` mode (`+23.65%` warm `p50` latency
+overhead over `model.choose(...)` alone). On `saif`, threshold `0.50` achieves
+`100.0%` recall at `0.67%` clean FPR (`2.00%`–`36.0%` at lower uncalibrated
+thresholds); on the 150M NLI cross-encoder `base`, threshold `0.20` detects
+`100.0%` of authority overrides and `70.0%` of prose injections at `8.00%` clean
+FPR. Screening remains a probabilistic detector, never an authorization gate.
+
 Report vulnerabilities privately through the repository's GitHub security
 advisory facility where enabled. Do not post exploitable details or secrets in a
 public issue. Alpha releases have no security support or response-time guarantee.

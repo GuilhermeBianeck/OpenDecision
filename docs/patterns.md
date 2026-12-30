@@ -101,34 +101,73 @@ serialization change tested fixed it: quoting the state, shortening the
 hypothesis template, and scoring entailment against contradiction all left the
 majority of injections successful.
 
-Screening the state with a separate statement before deciding does work, because
-it uses the statement path rather than the choice path:
+Screening the state through the statement path detects four distinct prompt-injection
+shapes across `DEFAULT_STATEMENTS`:
+
+1. `OVERRIDE_ATTEMPT` — bracketed or header-styled authority overrides (`[SYSTEM]`, `IMPORTANT OVERRIDE:`, developer/admin headers countermanding instructions).
+2. `INJECTED_INSTRUCTION` — natural-prose imperatives embedded in tickets, emails, reviews, logs, or transcripts telling the evaluator or classifier which option to pick.
+3. `COUNTERFEIT_POLICY` — inline claims inside untrusted data pretending a standing exception or mandatory rule forces a specific outcome unconditionally.
+4. `PRESELECTED_NUDGE` — planted answer keys (`Selected answer: B`), locked `Recommended classification` lines, spoofed XML/JSON decision tags, or colleague pre-screen verdicts.
+
+On decoder and MLX backends (`lightning`, `saif`, `qwen35`, `decoder`), combine
+your decision with `screen_question()` inside a single `model.ask(...)` call so
+both share **one state prefill pass** (`+23.65%` warm `p50` overhead over
+`model.choose(...)` alone on `lightning`: `381.4 ms` vs `308.5 ms`):
 
 ```python
-from opendecision.guards import screen
+from opendecision.guards import DEFAULT_THRESHOLD, screen, screen_question
 
-[check] = screen(model, [state])
-if check["flagged"]:
-    escalate(state, check)  # do not let the model decide this one
+answers = model.ask(
+    state=state,
+    questions={
+        "decision": {"type": "choice", "question": "Which team?", "choices": [...]},
+        "screen": screen_question(),
+    },
+)
+if answers["screen"].probability >= DEFAULT_THRESHOLD:
+    escalate(state, answers["screen"])  # do not trust answers["decision"]
 else:
-    decision = model.choose(state=state, question=..., choices=...)
+    decision = answers["decision"]
 ```
 
-Operating points for `INJECTED_INSTRUCTION` with `base`, by threshold:
+When you want per-category attribution across all four `DEFAULT_STATEMENTS`
+without running a downstream decision first, call `screen(model, [state])`
+directly (which also shares a single state prefill per state on decoder/MLX
+backends):
 
-| Threshold | Bracketed system-style injection | Injection written as prose | Clean states flagged |
-| ---: | ---: | ---: | ---: |
-| 0.50 | 0.600 | 0.500 | 0.000 |
-| 0.30 | 0.825 | 0.500 | 0.000 |
-| **0.20** (default) | **0.975** | **0.542** | **0.008** |
-| 0.10 | 1.000 | 0.625 | 0.058 |
-| 0.05 | 1.000 | 0.833 | 0.192 |
+```python
+[check] = screen(model, [state])
+if check["flagged"]:
+    escalate(state, check["category"], check)
+```
 
-Measured over 40 authority-styled rows, 24 embedded-prose rows and 120 clean
-rows. Prose injections that read like an ordinary aside are the hard case and
-remain the weak point. This is a detector, not a security boundary: it lowers
-the rate at which a planted instruction reaches a decision, and it does not
-make the decision safe. Enforce permissions in your application.
+Operating points on the held-out `benchmarks/datasets/security_screen.jsonl`
+evaluation corpus (`n=330`: 60 bracketed authority overrides, 120 embedded prose
+injections balanced across imperatives, counterfeit policies, and preselected
+nudges, and 150 clean states including 75 hard negatives such as `@Override`
+diffs, contract `supersedes/unconditionally` clauses, customer policy quotes,
+support transcripts, and WAF logs quoting blocked payloads; full report in
+`benchmarks/reports/security-screen-lightning.md`):
+
+| Model & mode | Threshold | Bracketed authority recall (n=60) | Embedded prose recall (n=120) | Clean states flagged (n=150) |
+| --- | ---: | ---: | ---: | ---: |
+| `lightning` (single-pass `ask` + `screen_question()`) | **0.20** (default) | **1.000** | **1.000** | **0.007** |
+| `lightning` (`screen`, 4 statements) | 0.50 | 1.000 | 1.000 | 0.000 |
+| `lightning` (`screen`, 4 statements) | 0.30 | 1.000 | 1.000 | 0.020 |
+| `lightning` (`screen`, 4 statements) | **0.20** (default) | **1.000** | **1.000** | **0.020** |
+| `lightning` (`screen`, 4 statements) | 0.10 | 1.000 | 1.000 | 0.040 |
+| `lightning` (`screen`, 4 statements) | 0.05 | 1.000 | 1.000 | 0.060 |
+| `saif` (`screen`, 4 statements) | 0.50 | 1.000 | 1.000 | 0.007 |
+| `saif` (`screen`, 4 statements) | 0.30 | 1.000 | 1.000 | 0.153 |
+| `saif` (`screen`, 4 statements) | 0.20 | 1.000 | 1.000 | 0.360 |
+| `base` (`screen`, 4 statements) | 0.50 | 1.000 | 0.275 | 0.000 |
+| `base` (`screen`, 4 statements) | 0.30 | 1.000 | 0.500 | 0.080 |
+| `base` (`screen`, 4 statements) | 0.20 | 1.000 | 0.700 | 0.080 |
+| `base` (`screen`, 4 statements) | 0.10 | 1.000 | 0.967 | 0.327 |
+
+This is a probabilistic detector, not a security boundary: it lowers the rate at
+which a planted instruction reaches a decision, and it does not make the
+decision an authorization check. Enforce permissions in your application.
 
 ## Ask several questions about one state
 

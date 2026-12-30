@@ -199,6 +199,13 @@ class VisionDecisionBackend(DecisionMLXBackend):
                 for row, (_, _, true_first) in zip(rows, specs)
             ]
 
+    def score_mixed(
+        self,
+        decisions: list[Any],
+        statements: list[Any],
+    ) -> tuple[list[list[float]], list[list[float]]]:
+        return self.score_batch(decisions), self.score_statements(statements)
+
     def locate(
         self, state: str, target: str, image: str
     ) -> tuple[list[float] | None, tuple[int, int], int]:

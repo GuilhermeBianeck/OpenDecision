@@ -275,3 +275,19 @@ class OnnxBackend(LarghaProtocolMixin, TransformersBackend):
             self.load()
             self._truncated_candidates = 0
             return self._score_largha_statements(requests)
+
+    def score_mixed(
+        self,
+        decisions: list[DecisionRequest],
+        statements: list[StatementRequest],
+    ) -> tuple[list[list[float]], list[list[float]]]:
+        if self.family != "largha":
+            d_rows = super().score_batch(decisions) if decisions else []
+            s_rows = super().score_statements(statements) if statements else []
+            return d_rows, s_rows
+        if not decisions and not statements:
+            return [], []
+        with self._lock:
+            self.load()
+            self._truncated_candidates = 0
+            return self._score_largha_mixed(decisions, statements)

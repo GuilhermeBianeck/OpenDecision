@@ -166,16 +166,14 @@ def test_cygnet_trimmed_v2_statements_and_score_rubrics(monkeypatch):
     )
     # Option B was "true" and received -0.1 vs -2.5 on option A ("false"), so noul > 0.9!
     assert s1.answers["perm"].noul > 0.9
+    # Mixed score + noul questions over one shared state execute in a single _run_group pass!
     assert seen_calls[-1] == (
         '{"policy":"receipt required"}',
         [
+            f"How urgent?\n\nA. Low\nB. Medium\nC. High\n\n{ASK_V2}",
             "Is the refund permitted?\n\nA. A condition is missing.\n"
-            f"B. Every condition is met.\n\n{ASK_V2}"
+            f"B. Every condition is met.\n\n{ASK_V2}",
         ],
-    )
-    assert seen_calls[-2] == (
-        '{"policy":"receipt required"}',
-        [f"How urgent?\n\nA. Low\nB. Medium\nC. High\n\n{ASK_V2}"],
     )
     # Also verify direct ScoreRequest:
     sc = engine.score_batch(

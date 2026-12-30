@@ -235,13 +235,277 @@ class MLXDecoderBackend(DecoderBackend):
         hidden = self._lm.model(self._mx.array([ids]), cache=cache)[:, -1:, :]
         return self._project_last_hidden(hidden)
 
+    def _can_pack_tree(self, shared: int, suffixes: list[list[int]]) -> bool:
+        if shared <= 0 or len(suffixes) < 2:
+            return False
+        if "_prefill" in self.__dict__ or "_last_logits" in self.__dict__:
+            return False
+        total_tokens = shared + sum(len(s) for s in suffixes)
+        if total_tokens > PREFILL_CHUNK:
+            return False
+        inner = getattr(self._lm, "model", None)
+        layers = getattr(inner, "pipeline_layers", None) or getattr(inner, "layers", None)
+        if not layers:
+            return False
+        for layer in layers:
+            if not (hasattr(layer, "input_layernorm") and hasattr(layer, "mlp")):
+                return False
+            if getattr(layer, "is_linear", False):
+                lin = getattr(layer, "linear_attn", None)
+                if lin is None or not hasattr(lin, "in_proj_qkv"):
+                    return False
+            else:
+                att = getattr(layer, "self_attn", None)
+                if att is None or not hasattr(att, "q_proj") or not hasattr(att, "rope"):
+                    return False
+        return True
+
+    def _packed_tree_logits(self, prefix: list[int], suffixes: list[list[int]]) -> Any:
+        """Score a shared prefix and ``K`` causal suffixes in one packed weight-stream pass."""
+        import mlx.nn as nn
+        from mlx_lm.models.base import scaled_dot_product_attention
+
+        mx = self._mx
+        inner = self._lm.model
+        layers = getattr(inner, "pipeline_layers", None) or inner.layers
+        norm = getattr(inner, "norm", None) or getattr(inner, "embedding_norm")
+
+        k_branches = len(suffixes)
+        p_len = len(prefix)
+        s_lens = [len(s) for s in suffixes]
+        s_max = max(s_lens)
+
+        packed_ids = list(prefix)
+        offsets: list[int] = []
+        for suf in suffixes:
+            offsets.append(len(packed_ids))
+            packed_ids.extend(suf)
+        total_len = len(packed_ids)
+
+        branch_of = [-1] * p_len
+        for branch_idx, suf in enumerate(suffixes):
+            branch_of.extend([branch_idx] * len(suf))
+        br = mx.array(branch_of)
+        pos = mx.arange(total_len)
+        valid_tree = ((pos[None, :] < p_len) | (br[:, None] == br[None, :])) & (
+            pos[None, :] <= pos[:, None]
+        )
+
+        has_linear = any(getattr(layer, "is_linear", False) for layer in layers)
+        if has_linear:
+            from mlx_lm.models import qwen3_5
+
+            normalize_qk = qwen3_5.normalize_qk
+            gated_delta_update = qwen3_5.gated_delta_update
+            gather_rows = [
+                [off + j if j < sl else 0 for j in range(s_max)] for off, sl in zip(offsets, s_lens)
+            ]
+            gather_idx = mx.array([i for row in gather_rows for i in row])
+            flat_back = mx.array(
+                [bi * s_max + j for bi, sl in enumerate(s_lens) for j in range(sl)]
+            )
+            suf_valid = mx.arange(s_max)[None, :] < mx.array(s_lens)[:, None]
+
+        last_positions = mx.array([off + sl - 1 for off, sl in zip(offsets, s_lens)])
+        hidden = inner.embed_tokens(mx.array([packed_ids]))
+        tree_mask = mx.where(
+            valid_tree,
+            mx.array(0.0, dtype=hidden.dtype),
+            mx.array(-1e9, dtype=hidden.dtype),
+        )[None, None, :, :]
+        flush_periodic = total_len >= 1024
+
+        for layer_idx, layer in enumerate(layers, 1):
+            normed = layer.input_layernorm(hidden)
+            if getattr(layer, "is_linear", False):
+                lin = layer.linear_attn
+                qkv = lin.in_proj_qkv(normed)
+                z = lin.in_proj_z(normed).reshape(1, total_len, lin.num_v_heads, lin.head_v_dim)
+                b_gate = lin.in_proj_b(normed)
+                a_gate = lin.in_proj_a(normed)
+
+                n_keep = lin.conv_kernel_size - 1
+                conv_in_pre = mx.concatenate(
+                    [mx.zeros((1, n_keep, lin.conv_dim), dtype=normed.dtype), qkv[:, :p_len, :]],
+                    axis=1,
+                )
+                conv_tail = conv_in_pre[:, -n_keep:, :]
+                conv_out_pre = nn.silu(lin.conv1d(conv_in_pre))
+                qp, kp, vp = [
+                    t.reshape(1, p_len, h, d)
+                    for t, h, d in zip(
+                        mx.split(conv_out_pre, [lin.key_dim, 2 * lin.key_dim], -1),
+                        [lin.num_k_heads, lin.num_k_heads, lin.num_v_heads],
+                        [lin.head_k_dim, lin.head_k_dim, lin.head_v_dim],
+                    )
+                ]
+                qp, kp = normalize_qk(qp, kp, inv_scale=lin.head_k_dim**-0.5, eps=1e-6)
+                out_pre, ssm_state = gated_delta_update(
+                    qp,
+                    kp,
+                    vp,
+                    a_gate[:, :p_len, :],
+                    b_gate[:, :p_len, :],
+                    lin.A_log,
+                    lin.dt_bias,
+                    None,
+                    None,
+                    use_kernel=True,
+                )
+
+                qkv_suf = mx.where(
+                    suf_valid[..., None], qkv[0][gather_idx].reshape(k_branches, s_max, -1), 0
+                )
+                a_suf = a_gate[0][gather_idx].reshape(k_branches, s_max, -1)
+                b_suf = b_gate[0][gather_idx].reshape(k_branches, s_max, -1)
+                conv_out_suf = nn.silu(
+                    lin.conv1d(
+                        mx.concatenate(
+                            [
+                                mx.broadcast_to(conv_tail, (k_branches, n_keep, lin.conv_dim)),
+                                qkv_suf,
+                            ],
+                            axis=1,
+                        )
+                    )
+                )
+                qs, ks, vs = [
+                    t.reshape(k_branches, s_max, h, d)
+                    for t, h, d in zip(
+                        mx.split(conv_out_suf, [lin.key_dim, 2 * lin.key_dim], -1),
+                        [lin.num_k_heads, lin.num_k_heads, lin.num_v_heads],
+                        [lin.head_k_dim, lin.head_k_dim, lin.head_v_dim],
+                    )
+                ]
+                qs, ks = normalize_qk(qs, ks, inv_scale=lin.head_k_dim**-0.5, eps=1e-6)
+                out_suf, _ = gated_delta_update(
+                    qs,
+                    ks,
+                    vs,
+                    a_suf,
+                    b_suf,
+                    lin.A_log,
+                    lin.dt_bias,
+                    mx.broadcast_to(ssm_state, (k_branches, *ssm_state.shape[1:])),
+                    suf_valid,
+                    use_kernel=True,
+                )
+                out_suf_packed = out_suf.reshape(
+                    k_branches * s_max, lin.num_v_heads, lin.head_v_dim
+                )[flat_back][None, ...]
+                r = lin.out_proj(
+                    lin.norm(mx.concatenate([out_pre, out_suf_packed], axis=1), z).reshape(
+                        1, total_len, -1
+                    )
+                )
+            else:
+                att = layer.self_attn
+                q_reshaped = att.q_proj(normed).reshape(1, total_len, att.num_attention_heads, -1)
+                keys = att.k_proj(normed).reshape(1, total_len, att.num_key_value_heads, -1)
+                values = att.v_proj(normed).reshape(1, total_len, att.num_key_value_heads, -1)
+                if q_reshaped.shape[-1] == 2 * keys.shape[-1]:
+                    queries, gate = mx.split(q_reshaped, 2, axis=-1)
+                    gate = gate.reshape(1, total_len, -1)
+                else:
+                    queries = q_reshaped
+                    gate = None
+                if hasattr(att, "q_norm") and att.q_norm is not None:
+                    queries = att.q_norm(queries)
+                if hasattr(att, "k_norm") and att.k_norm is not None:
+                    keys = att.k_norm(keys)
+                queries = queries.transpose(0, 2, 1, 3)
+                keys = keys.transpose(0, 2, 1, 3)
+                values = values.transpose(0, 2, 1, 3)
+
+                q_parts = [att.rope(queries[:, :, :p_len, :], offset=0)] + [
+                    att.rope(queries[:, :, off : off + sl, :], offset=p_len)
+                    for off, sl in zip(offsets, s_lens)
+                ]
+                k_parts = [att.rope(keys[:, :, :p_len, :], offset=0)] + [
+                    att.rope(keys[:, :, off : off + sl, :], offset=p_len)
+                    for off, sl in zip(offsets, s_lens)
+                ]
+                att_out = scaled_dot_product_attention(
+                    mx.concatenate(q_parts, axis=2),
+                    mx.concatenate(k_parts, axis=2),
+                    values,
+                    cache=None,
+                    scale=att.scale,
+                    mask=tree_mask,
+                )
+                flat_att = att_out.transpose(0, 2, 1, 3).reshape(1, total_len, -1)
+                r = att.o_proj(flat_att * mx.sigmoid(gate) if gate is not None else flat_att)
+
+            h = hidden + r
+            hidden = h + layer.mlp(layer.post_attention_layernorm(h))
+            if flush_periodic and layer_idx % TWO_WAY_FLUSH_LAYERS == 0:
+                mx.eval(hidden)
+
+        gathered = norm(hidden)[0][last_positions][:, None, :]
+        if hasattr(self._lm, "lm_head"):
+            return self._lm.lm_head(gathered)[:, 0, :]
+        return inner.embed_tokens.as_linear(gathered)[:, 0, :]
+
+    def _can_batch_suffix_cache(self, cache: Any, suffixes: list[list[int]]) -> bool:
+        if not cache or not isinstance(cache, list) or "_last_logits" in self.__dict__:
+            return False
+        if not suffixes or max(len(s) for s in suffixes) > PREFILL_CHUNK:
+            return False
+        return all(
+            (type(c).__name__ == "KVCache" and getattr(c, "keys", None) is not None)
+            or type(c).__name__ == "ArraysCache"
+            for c in cache
+        )
+
+    def _batched_suffix_logits(self, suffixes: list[list[int]], cache: list[Any]) -> Any:
+        """Evaluate ``len(suffixes)`` causal suffixes against one prefilled cache in one pass."""
+        from mlx_lm.models.cache import ArraysCache, BatchKVCache
+
+        mx = self._mx
+        batch_n = len(suffixes)
+        lengths = [len(s) for s in suffixes]
+        max_s = max(lengths)
+        padded = mx.array([s + [0] * (max_s - len(s)) for s in suffixes])
+        tiled: list[Any] = []
+        for layer_cache in cache:
+            if isinstance(layer_cache, ArraysCache):
+                ac = ArraysCache(len(layer_cache.cache))
+                ac.cache = [
+                    mx.broadcast_to(arr, (batch_n, *arr.shape[1:])) if arr is not None else None
+                    for arr in layer_cache.cache
+                ]
+                tiled.append(ac)
+            else:
+                off = int(layer_cache.offset)
+                k_slice = layer_cache.keys[:, :, :off, :]
+                v_slice = layer_cache.values[:, :, :off, :]
+                pad_k = mx.zeros(
+                    (1, k_slice.shape[1], max_s, k_slice.shape[3]), dtype=k_slice.dtype
+                )
+                pad_v = mx.zeros(
+                    (1, v_slice.shape[1], max_s, v_slice.shape[3]), dtype=v_slice.dtype
+                )
+                bc = BatchKVCache([0] * batch_n)
+                bc.keys = mx.repeat(mx.concatenate([k_slice, pad_k], axis=2), batch_n, axis=0)
+                bc.values = mx.repeat(mx.concatenate([v_slice, pad_v], axis=2), batch_n, axis=0)
+                bc.offset = mx.full((batch_n,), off, dtype=mx.int32)
+                bc._idx = off
+                tiled.append(bc)
+        hidden = self._lm.model(padded, cache=tiled)
+        last_pos = mx.array([length - 1 for length in lengths])
+        gathered = hidden[mx.arange(batch_n), last_pos][:, None, :]
+        if hasattr(self._lm, "lm_head"):
+            return self._lm.lm_head(gathered)[:, 0, :]
+        return self._lm.model.embed_tokens.as_linear(gathered)[:, 0, :]
+
     def _run_group(self, state_text: str, suffixes: list[str]) -> list[list[float]]:
         mx = self._mx
         prompts = self._fit_prompts(state_text, suffixes)
+        use_two_way = self.two_way and not getattr(self, "_share_prefix", False)
         one_way_indexes = [
             index
             for index, prompt in enumerate(prompts)
-            if not (self.two_way and len(prompt) <= TWO_WAY_MAX_TOKENS)
+            if not (use_two_way and len(prompt) <= TWO_WAY_MAX_TOKENS)
         ]
         # A single one-way question needs no fork or separate prefix invocation.
         shared = (
@@ -249,21 +513,51 @@ class MLXDecoderBackend(DecoderBackend):
             if len(one_way_indexes) > 1
             else 0
         )
-        cache = self._make_cache(self._lm) if one_way_indexes else None
-        if shared:
-            self._prefill(prompts[one_way_indexes[0]][:shared], cache)
         counts = self._active_counts
-        rows = []
+        batched_logprobs: dict[int, Any] = {}
+        one_way_suffixes = (
+            [prompts[idx][shared:] for idx in one_way_indexes]
+            if shared and len(one_way_indexes) > 1
+            else []
+        )
+        if one_way_suffixes and self._can_pack_tree(shared, one_way_suffixes):
+            cache = None
+            tree_out = self._packed_tree_logits(
+                prompts[one_way_indexes[0]][:shared], one_way_suffixes
+            ).astype(mx.float32)
+            lse = mx.logsumexp(tree_out, axis=-1, keepdims=True)
+            all_lp = tree_out - lse
+            for pos, idx in enumerate(one_way_indexes):
+                batched_logprobs[idx] = all_lp[pos]
+        else:
+            cache = self._make_cache(self._lm) if one_way_indexes else None
+            if shared:
+                self._prefill(prompts[one_way_indexes[0]][:shared], cache)
+            if one_way_suffixes and self._can_batch_suffix_cache(cache, one_way_suffixes):
+                batch_out = self._batched_suffix_logits(one_way_suffixes, cache).astype(mx.float32)
+                lse = mx.logsumexp(batch_out, axis=-1, keepdims=True)
+                all_lp = batch_out - lse
+                for pos, idx in enumerate(one_way_indexes):
+                    batched_logprobs[idx] = all_lp[pos]
+
+        selected_arrays: list[Any] = []
+        option_groups: list[list[list[int]]] = []
         for index, prompt in enumerate(prompts):
             count = counts[index] if counts is not None else len(self._letter_ids)
             groups, flat_ids = self._option_token_groups(count)
-            if self.two_way and len(prompt) <= TWO_WAY_MAX_TOKENS:
+            option_groups.append(groups)
+            if use_two_way and len(prompt) <= TWO_WAY_MAX_TOKENS:
                 logits = self._two_way_last_logits(prompt).astype(mx.float32)
+                logprobs = logits - mx.logsumexp(logits)
+            elif index in batched_logprobs:
+                logprobs = batched_logprobs[index]
             else:
                 fork = copy.deepcopy(cache) if shared else self._make_cache(self._lm)
                 logits = self._last_logits(prompt[shared:], fork).astype(mx.float32)
-            logprobs = logits - mx.logsumexp(logits)
-            selected = logprobs[mx.array(flat_ids)]
-            mx.eval(selected)  # include completed GPU work in caller wall timings
-            rows.append(aggregate_group_logprobs(selected.tolist(), groups))
-        return rows
+                logprobs = logits - mx.logsumexp(logits)
+            selected_arrays.append(logprobs[mx.array(flat_ids)])
+        mx.eval(*selected_arrays)  # single GPU barrier covering every question in the group
+        return [
+            aggregate_group_logprobs(selected.tolist(), groups)
+            for selected, groups in zip(selected_arrays, option_groups)
+        ]

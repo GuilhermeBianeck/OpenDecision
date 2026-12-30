@@ -825,28 +825,40 @@ class DecisionModel:
                     margin_threshold=spec.margin_threshold,
                     include_raw_scores=spec.include_raw_scores,
                 )
+        decision_batch = [r for _, r in decisions]
+        statement_batch = [r for _, r in statements]
+        total_count = len(decision_batch) + len(statement_batch)
+        if total_count > 1024:
+            raise ValueError("at most 1024 requests per batch")
+        self._check_images([*decision_batch, *statement_batch])
+
         answers: dict[str, Answer] = {}
-        if decisions:
-            decision_batch = [r for _, r in decisions]
-            if len(decision_batch) > 1024:
-                raise ValueError("at most 1024 requests per batch")
-            self._check_images(decision_batch)
+        if statement_batch and not self.supports_statements:
+            if any(r.unsupported_threshold is not None for r in statement_batch):
+                raise ValueError(
+                    f"unsupported_threshold requires statement scoring; backend "
+                    f"{self.backend.name!r} scores statements as a two-way choice"
+                )
+            choice_statements = [self._as_choice(req) for req in statement_batch]
+            combined = [*decision_batch, *choice_statements]
             started = time.perf_counter()
             with self._lock:
                 inference_start = time.perf_counter()
-                rows = self.backend.score_batch(decision_batch)
+                rows = self.backend.score_batch(combined)
                 inference_ms = (time.perf_counter() - inference_start) * 1000
-                if len(rows) != len(decision_batch):
+                if len(rows) != len(combined):
                     raise BackendError("Backend returned the wrong number of score rows")
                 elapsed_ms = (time.perf_counter() - started) * 1000
-                for (key, decision_req), row in zip(decisions, rows):
+                d_rows = rows[: len(decision_batch)]
+                s_rows = rows[len(decision_batch) :]
+                for (key, decision_req), row in zip(decisions, d_rows):
                     if key in scores:
                         answers[key] = self._score_result(
                             scores[key],
                             row,
                             elapsed_ms,
                             inference_ms,
-                            len(decision_batch),
+                            total_count,
                             decision_request=decision_req,
                         )
                     else:
@@ -855,10 +867,70 @@ class DecisionModel:
                             row,
                             elapsed_ms,
                             inference_ms,
-                            len(decision_batch),
+                            total_count,
                         )
-        for (key, _), result in zip(statements, self.statement_batch([r for _, r in statements])):
-            answers[key] = result
+                for (key, _), choice_req, row in zip(statements, choice_statements, s_rows):
+                    dec = self._build_decision(
+                        choice_req,
+                        row,
+                        self.calibration.transform_statement(row)
+                        if self.calibration is not None
+                        and len(row) == len(choice_req.labels)
+                        and all(math.isfinite(s) for s in row)
+                        else None,
+                        self.calibration.effective_statement_temperature
+                        if self.calibration
+                        else None,
+                        (self.calibration.statement_temperature is not None)
+                        if self.calibration
+                        else None,
+                        elapsed_ms,
+                        inference_ms,
+                        total_count,
+                    )
+                    answers[key] = self._boolean_result(dec)
+            return {key: answers[key] for key in request.questions}
+
+        started = time.perf_counter()
+        with self._lock:
+            inference_start = time.perf_counter()
+            if hasattr(self.backend, "score_mixed"):
+                d_rows, s_rows = self.backend.score_mixed(decision_batch, statement_batch)
+            else:
+                d_rows = self.backend.score_batch(decision_batch) if decision_batch else []
+                s_rows = self.backend.score_statements(statement_batch) if statement_batch else []
+            inference_ms = (time.perf_counter() - inference_start) * 1000
+            if len(d_rows) != len(decision_batch):
+                raise BackendError("Backend returned the wrong number of score rows")
+            if len(s_rows) != len(statement_batch):
+                raise BackendError("Backend returned the wrong number of statement rows")
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            for (key, decision_req), row in zip(decisions, d_rows):
+                if key in scores:
+                    answers[key] = self._score_result(
+                        scores[key],
+                        row,
+                        elapsed_ms,
+                        inference_ms,
+                        total_count,
+                        decision_request=decision_req,
+                    )
+                else:
+                    answers[key] = self._result(
+                        decision_req,
+                        row,
+                        elapsed_ms,
+                        inference_ms,
+                        total_count,
+                    )
+            for (key, stmt_req), row in zip(statements, s_rows):
+                answers[key] = self._statement_result(
+                    stmt_req,
+                    row,
+                    elapsed_ms,
+                    inference_ms,
+                    total_count,
+                )
         return {key: answers[key] for key in request.questions}
 
     def systemone(self, request: SystemOneRequest | dict[str, Any]) -> SystemOneResponse:
